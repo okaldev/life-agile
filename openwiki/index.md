@@ -12,6 +12,7 @@ Life Agile is a self-hosted agile board for a couple or a small group. It plans 
 | [sprint-flow.md](sprint-flow.md) | Sprint lifecycle and the planning wizard |
 | [recurring.md](recurring.md) | Recurring task rules and occurrence generation |
 | [epics.md](epics.md) | Epics: big goals that group tasks |
+| [focus.md](focus.md) | Focus sessions: timer, interruptions, block review, Zaman page |
 | [habits.md](habits.md) | Good and bad habits: logs on the calendar, dashboard stats, motivation line |
 | [suggest.md](suggest.md) | Category and SP suggestion (vector search + Gemini), category ideas |
 | [calendar.md](calendar.md) | Task parts, events, done/missed marks, progress |

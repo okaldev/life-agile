@@ -14,6 +14,7 @@ import { addClient } from "./realtime/hub.ts";
 import { accountRoutes } from "./routes/admin.ts";
 import { calendarRoutes } from "./routes/calendar.ts";
 import { epicRoutes } from "./routes/epics.ts";
+import { focusRoutes } from "./routes/focus.ts";
 import { habitRoutes } from "./routes/habits.ts";
 import { suggestRoutes } from "./routes/suggest.ts";
 import { HttpError } from "./routes/common.ts";
@@ -85,6 +86,7 @@ export function createApp(db: DB, cfg: Config, extra?: (api: Hono<AppEnv>) => vo
   api.route("/", calendarRoutes(db));
   api.route("/", epicRoutes(db));
   api.route("/", habitRoutes(db));
+  api.route("/", focusRoutes(db));
   api.route("/", suggestRoutes(db, cfg));
   api.route("/", profileRoutes(db));
   api.route("/", accountRoutes(db, cfg));

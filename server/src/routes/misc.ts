@@ -5,6 +5,7 @@ import type { AppEnv } from "../auth/auth.ts";
 import type { Config } from "../config.ts";
 import type { DB } from "../db/db.ts";
 import { tx } from "../db/db.ts";
+import { listLive } from "../db/focus.ts";
 import {
   getRule,
   getSprintByStatus,
@@ -48,6 +49,7 @@ export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
     timeZone: timeZone(),
     sourceUrl: cfg.sourceUrl,
     holidays: cfg.holidays,
+    focus: listLive(db),
   };
 }
 

@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 import { fmt, shortDate } from "@/lib/dates";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { durationLabel } from "@/lib/focus";
 import { fmtSp, UserAvatar } from "../common";
 import { useTaskDialog } from "../TaskDialog";
 import { AXIS, Panel, SOURCE_COLOR, TOOLTIP } from "./parts";
@@ -26,7 +27,7 @@ export function useSprintReport(sprintId: number | undefined, userId: number | n
       .get<Report>(`/api/sprints/${sprintId}/report${userId ? `?userId=${userId}` : ""}`)
       .then(setReport)
       .catch(() => setReport(null));
-  }, [sprintId, userId, v["task.upsert"], v["task.delete"], v["calendarEvent.upsert"], v["habitLog.upsert"], v["sprint.changed"]]);
+  }, [sprintId, userId, v["task.upsert"], v["task.delete"], v["calendarEvent.upsert"], v["habitLog.upsert"], v["sprint.changed"], v["focus.changed"]]);
   return report;
 }
 
@@ -107,6 +108,31 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
           sub={r.open.count ? `${fmtSp(r.open.sp)} SP backlog'a döner` : "Hepsi bitti"}
           tone={r.open.count ? "warn" : "good"}
         />
+        {r.focus && (
+          <Box
+            label="Odak süresi"
+            value={durationLabel(
+              r.focus.users.filter((f) => s.perUser.some((p) => p.userId === f.userId) || s.perUser.length === 0).reduce((sum, f) => sum + (f.workMs ?? 0), 0),
+            )}
+            sub={
+              <span className="block space-y-0.5">
+                {r.focus.users
+                  .filter((f) => s.perUser.some((p) => p.userId === f.userId))
+                  .map((f) => {
+                    const u = state.users.find((x) => x.id === f.userId);
+                    return (
+                      <span key={f.userId} className="block">
+                        {u?.name}:{" "}
+                        {f.workMs === null
+                          ? "paylaşmıyor"
+                          : `${durationLabel(f.workMs)}${f.spPerHour !== null ? ` · ${String(f.spPerHour).replace(".", ",")} SP/sa` : ""}`}
+                      </span>
+                    );
+                  })}
+              </span>
+            }
+          />
+        )}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">

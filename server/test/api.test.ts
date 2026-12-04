@@ -232,3 +232,21 @@ test("planned habits: only good habits, stats count only done logs, 404 is not c
   assert.equal(missing.status, 404);
   assert.equal(missing.headers.get("cache-control"), "no-store");
 });
+
+test("comments: only the author deletes, delete is in history and activity", async () => {
+  const { app, db, cookie } = setup();
+  const bob = `la_session=${createSession(db, 2).id}`;
+  const call = async (method: string, path: string, body?: unknown, who = cookie) =>
+    app.request(path, { method, headers: { cookie: who, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const t = (await (await call("POST", "/api/tasks", { title: "Ödev", assigneeIds: [1] })).json()) as any;
+  const cm = (await (await call("POST", `/api/tasks/${t.id}/comments`, { body: "not" })).json()) as any;
+  assert.equal((await call("DELETE", `/api/comments/${cm.id}`, undefined, bob)).status, 403);
+  assert.equal((await call("DELETE", `/api/comments/${cm.id}`)).status, 200);
+  assert.equal((await call("DELETE", `/api/comments/${cm.id}`)).status, 404);
+  const detail = (await (await call("GET", `/api/tasks/${t.id}`)).json()) as any;
+  assert.equal(detail.comments.length, 0);
+  const h = (await (await call("GET", `/api/tasks/${t.id}/history`)).json()) as any[];
+  assert.equal(h[0].field, "comment.remove");
+  const act = db.prepare("SELECT action FROM activity ORDER BY id DESC LIMIT 1").get() as any;
+  assert.equal(act.action, "comment.remove");
+});

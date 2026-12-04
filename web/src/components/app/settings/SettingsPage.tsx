@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { ShareSwitch } from "../focus/FocusAnalysis";
 import { api, ApiError } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { PasswordForm, PeopleSection, SourceLink } from "./AccountSections";
@@ -319,6 +320,9 @@ export default function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
+      <Section title="Odak" hint="Zaman sayfasındaki odak oturumları.">
+        <ShareSwitch />
+      </Section>
       <Section title="Hesap">
         <div className="flex items-center gap-3">
           <div className="flex-1">

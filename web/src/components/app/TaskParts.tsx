@@ -1,16 +1,19 @@
 // Task dialog sections: calendar parts (split a task) and completion percentage.
 import type { Task, TaskBlock } from "@shared/types.ts";
-import { CalendarDays, Check, Plus, Trash2, X } from "lucide-react";
+import { CalendarDays, Check, Play, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
+import { openFocusStart, partStart } from "@/lib/focus";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { useConfirm } from "./ConfirmDialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { whenLabel, WhenFields, type When } from "./When";
 
-function PartRow({ block, index }: { block: TaskBlock; index: number }) {
+function PartRow({ block, index, taskId }: { block: TaskBlock; index: number; taskId: number }) {
+  const { state } = useStore();
+  const running = !!(state.me && state.focus[state.me.id]);
   const patch = (body: Partial<TaskBlock>) => void api.patch(`/api/blocks/${block.id}`, body);
   const ask = useConfirm();
   const remove = async () => {
@@ -71,6 +74,11 @@ function PartRow({ block, index }: { block: TaskBlock; index: number }) {
           <X className="size-4" />
         </button>
       </div>
+      {block.status === "planned" && !running && (
+        <Button variant="ghost" size="icon" className="size-8" onClick={() => openFocusStart(partStart(taskId, block))} aria-label="Bu parçayla odaklan" title="Bu parçayla odaklan">
+          <Play className="size-3.5" />
+        </Button>
+      )}
       <Button variant="ghost" size="icon" className="size-8" onClick={remove} aria-label="Parçayı sil">
         <Trash2 className="size-3.5" />
       </Button>
@@ -96,7 +104,7 @@ export function PartsSection({ task }: { task: Task }) {
         )}
       </div>
       {task.blocks.map((b, i) => (
-        <PartRow key={b.id} block={b} index={i} />
+        <PartRow key={b.id} block={b} index={i} taskId={task.id} />
       ))}
       {task.blocks.length === 0 && (
         <p className="text-xs text-muted-foreground">Görevi takvimde birden çok zamana bölmek için parça ekleyin.</p>

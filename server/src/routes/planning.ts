@@ -4,6 +4,7 @@ import type { PlanningStep } from "../../../shared/types.ts";
 import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { getSprint, getSprintByStatus, listSprints, listTasks, mapRetro } from "../db/repo.ts";
+import { sprintFocus } from "../db/focus.ts";
 import { computeMetrics, sprintReport } from "../domain/metrics.ts";
 import {
   cancelPlanning,
@@ -53,7 +54,9 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     const sprint = getSprint(db, idParam(c));
     if (!sprint) throw new HttpError(404, "not found");
     const u = Number(c.req.query("userId"));
-    return c.json(sprintReport(db, sprint, Number.isInteger(u) && u > 0 ? u : null));
+    const report = sprintReport(db, sprint, Number.isInteger(u) && u > 0 ? u : null);
+    const focus = sprintFocus(db, c.get("user").id, sprint.startDate, sprint.endDate, report.stats.perUser);
+    return c.json({ ...report, focus });
   });
   app.get("/sprints/:id/tasks", (c) => c.json(listTasks(db, "t.sprint_id = ? ORDER BY t.id", idParam(c))));
 

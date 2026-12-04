@@ -52,7 +52,7 @@ All `/api/*` routes need a session cookie, except `/api/health`. Write calls (`P
 | POST | `/api/tasks/:id/checklist` | `{text}` |
 | PATCH/DELETE | `/api/checklist/:id` | `{text?, done?}` |
 | POST | `/api/tasks/:id/comments` | `{body}` |
-| DELETE | `/api/comments/:id` | Own comments only |
+| DELETE | `/api/comments/:id` | Own comments only. Writes `comment.remove` to the task history and the activity feed |
 
 ## Epics
 
@@ -96,7 +96,7 @@ All `/api/*` routes need a session cookie, except `/api/health`. Write calls (`P
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/sprints` | All sprints with members and SP stats |
-| GET | `/api/sprints/:id/report?userId=` | `SprintReport` of one sprint: stats, burndown, open tasks, missed and unmarked items, habits. See [metrics.md](metrics.md#sprint-report) |
+| GET | `/api/sprints/:id/report?userId=` | `SprintReport` of one sprint: stats, burndown, open tasks, missed and unmarked items, habits, focus hours per person. See [metrics.md](metrics.md#sprint-report) |
 | GET | `/api/sprints/:id/tasks` | Tasks of any sprint (also closed) |
 | PATCH | `/api/sprints/:id` | `{goal}` |
 | PUT | `/api/sprints/:id/members/:userId` | `{targetSp}` |
@@ -135,3 +135,39 @@ All `/api/*` routes need a session cookie, except `/api/health`. Write calls (`P
 | POST | `/api/push/unsubscribe` |
 | POST | `/api/push/test` |
 | GET/PUT | `/api/notification-prefs` |
+
+## Focus sessions
+
+See [focus.md](focus.md). All routes act on the current user's sessions.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/focus/current` | Running session (`FocusSession`) or `null`. Closes a timed block whose end has passed |
+| POST | `/api/focus/start` | `{mode: open\|timed, workMin?, rounds?: [{workMin, breakMin}], expectedMin?, breakMin?, taskIds?, activeTaskId?, note?, blockId?}`. `rounds` (1 to 12, the last `breakMin` may be null) is the rhythm of a timed session. `expectedMin` (open) sets the first check. 409 when one is running |
+| POST | `/api/focus/current/switch` | `{taskId\|null}`. Only in `work` |
+| POST/DELETE | `/api/focus/current/tasks`, `/api/focus/current/tasks/:taskId` | Add or remove a named task |
+| POST | `/api/focus/current/interrupt` | `{reason: phone\|person\|urgent\|other, note?}`. Only in `work` |
+| POST | `/api/focus/current/resume` | `{extend?}`. `extend` adds the interruption minutes to a timed block |
+| POST | `/api/focus/current/stop` | Closes the open segment, phase `review` |
+| POST | `/api/focus/current/extend` | `{minutes}`. Timed only, in `work` or `review` (work goes on) |
+| POST | `/api/focus/current/finish` | From `review`: `{note?, results?: [{taskId, outcome: done\|progress, note?}], lostMin?, overtimeMin?}`, needs a note or a result. From `break`: `{breakCategory?, breakActivityId?, note?}`. Removes rounds without time and unsent reminders |
+| POST | `/api/focus/current/break` | Same body as finish from `review`, plus `breakMin?` (default: the round's break). Saves the block answers and opens a break |
+| POST | `/api/focus/current/next` | `{breakCategory, breakActivityId?, note?}` (category required). Closes the break and starts the next round (a new one when the plan has no more) |
+| PUT | `/api/focus/current/plan` | `{breakMin?, rounds?}`. Timed only. Sets the break of the current round and replaces the later rounds |
+| POST | `/api/focus/current/confirm` | "Still working": moves the next check |
+| POST | `/api/focus/current/reminders` | `{minutes}` or `{time: HH:MM}`, `note?` |
+| DELETE | `/api/focus/reminders/:id` | Own reminder |
+| GET | `/api/focus/stopped` | Latest auto-stopped session that waits for its end time: `{session, limitAt}` or `null` |
+| POST | `/api/focus/sessions/:id/resolve` | `{endedAt?, note?}`. Extends the last work segment up to `limitAt` |
+| GET/POST | `/api/focus/activities` | Own break kinds with `lastUsedAt`. POST `{category, name, habitId?}` |
+| PATCH/DELETE | `/api/focus/activities/:id` | `{name?, habitId?, archived?}`. DELETE archives a used kind, else deletes it |
+| GET | `/api/focus/recent-plans` | Up to 5 different rhythms of the latest timed sessions |
+| GET/PATCH | `/api/focus/prefs` | `{checkMin (30 to 480), shareStats}` |
+| GET | `/api/focus/stats?userId=&from=&to=` | `FocusStats`. Default: the last 28 days of the current user; at most 180 days. Another user only when they share (else 403) |
+| GET | `/api/focus/sharing` | Ids of users who share their focus stats |
+| POST | `/api/focus/current/cancel` | `{reason}` (required) |
+| GET | `/api/focus/range?from=&to=` | `{days: [{date, workMs, breakMs, interruptionMs}], sessions}`. At most 62 days |
+| POST | `/api/focus/sessions` | Manual entry `{date, startTime, endTime, taskId?, note?}`. End before start = next day; max 16 h; not in the future |
+| DELETE | `/api/focus/sessions/:id` | Own, not running |
+| PATCH/DELETE | `/api/focus/segments/:id` | `{date, startTime, endTime}` and/or `{taskId}`. Own, not running. The last segment cannot be deleted |
+| PATCH | `/api/focus/rounds/:id` | `{note?, lostMin?}`. Own, not running |

@@ -44,6 +44,10 @@ Timed events and task parts whose total span is 8 hours or more (for example "İ
 - Person lanes (`dayLanes`, `assignLanes`): on a day with bands, when a band and another person's item (or two people's bands) share hours, the column splits into one lane per person (ordered by user id). A person's bands and items that overlap a band sit in that person's lane; any item overlapping an already-laned item also enters a lane so full-width items never collide with laned items. Shared items and items outside band hours that do not collide with laned items use the full column.
 - Long items cannot be dragged or resized on the grid; edit them in their dialog.
 
+## Real time (focus sessions)
+
+The Takvim week shows the current user's focus time as a thin bar at the right edge of each day column (`FocusTrack`, [focus.md](focus.md)). It is the real time, next to the plan; the two do not change each other.
+
 ## Date and time of an item (task part or event)
 
 Tasks, events and habit logs use the same rules and the same picker family (`web/src/components/app/When.tsx`, server `cleanSpan` in `server/src/domain/blocks.ts`).

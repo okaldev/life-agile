@@ -87,6 +87,8 @@ function useDescribe() {
         return n?.done ? `“${n.text}” maddesini tamamladı` : `“${n?.text}” maddesini geri aldı`;
       case "comment":
         return "yorum yaptı";
+      case "comment.remove":
+        return "yorumunu sildi";
       default:
         return e.field;
     }

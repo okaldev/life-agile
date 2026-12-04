@@ -35,6 +35,7 @@ import { compareTasks } from "../TaskCard";
 import { useTaskDialog } from "../TaskDialog";
 import { SlotPanel, UnmarkedPanel, type Slot, type UnmarkedItem } from "./CalendarDialogs";
 import { usePanel } from "../DetailPanel";
+import { FocusTrack } from "../focus/FocusTrack";
 import { isUnmarked, nowMinutes } from "./eventMeta";
 
 const START_H = 0;
@@ -838,6 +839,7 @@ export default function CalendarPage() {
                 {shownDays.map((i, idx) =>
                   dates[i] === state.today ? <NowLine key="now" min={nowMin} left={`calc(${colWidth} * ${idx})`} width={colWidth} /> : null,
                 )}
+                <FocusTrack dates={dates} columns={shownDays} colWidth={colWidth} hourPx={HOUR_PX} />
                 {/* Long items (8 h or more) are a background band with a label; the label moves down when an item covers its place. */}
                 {shownDays.map((i, idx) => {
                   const bands = backgrounds(dates[i]);

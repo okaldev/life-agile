@@ -28,6 +28,7 @@ import { PRIORITY_LABEL, STATUS_LABEL } from "@/lib/strings";
 import { cn } from "@/lib/utils";
 import { MarkButtons, timeLabel } from "./calendar/CalendarDialogs";
 import { CategoryDot, EpicMark, UserAvatar } from "./common";
+import { TaskFocusButton } from "./focus/FocusWidget";
 import { DueProp, PeopleProp, SpProp } from "./ItemFields";
 import { useConfirm } from "./ConfirmDialog";
 import { RuleForm, type RuleDraft } from "./recurring/RecurringPage";
@@ -331,6 +332,11 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
     setComment("");
     load();
   };
+  const removeComment = async (commentId: number) => {
+    if (!(await ask({ title: "Yorum silinsin mi?", description: "Bu işlem geri alınamaz." }))) return;
+    await api.del(`/api/comments/${commentId}`);
+    load();
+  };
   const remove = async () => {
     if (!(await ask({ title: "Görev silinsin mi?", description: "Takvim parçaları, kontrol listesi ve yorumlar da silinir." }))) return;
     await deleteTask(id);
@@ -414,6 +420,11 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
           <span className="px-0.5">·</span>
           {f.sp("inline")}
         </div>
+        {!t.cancelledAt && t.status !== "done" && (
+          <div className="pt-1">
+            <TaskFocusButton taskId={t.id} block={block} />
+          </div>
+        )}
         {(t.unplannedAt || rule || (t.carriedFromSprintId && !t.recurringRuleId) || !inActive || t.cancelledAt) && (
           <div className="flex flex-wrap gap-1.5 pt-1">
             {t.cancelledAt && (
@@ -587,7 +598,7 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
           {detail?.comments.map((c) => {
             const u = users.find((x) => x.id === c.userId);
             return (
-              <div key={c.id} className="flex gap-2 text-sm">
+              <div key={c.id} className="group flex gap-2 text-sm">
                 <UserAvatar user={u} className="mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-muted-foreground">
@@ -595,6 +606,15 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
                   </p>
                   <p className="whitespace-pre-wrap">{c.body}</p>
                 </div>
+                {c.userId === state.me?.id && (
+                  <button
+                    className="self-start text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    onClick={() => void removeComment(c.id)}
+                    aria-label="Yorumu sil"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                )}
               </div>
             );
           })}

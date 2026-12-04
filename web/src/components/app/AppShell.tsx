@@ -12,6 +12,7 @@ import {
   Repeat,
   Settings,
   Sun,
+  Timer,
   WifiOff,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -31,6 +32,8 @@ import { usePartner, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { UserAvatar } from "./common";
 import { DetailPanel } from "./DetailPanel";
+import { FocusHost } from "./focus/FocusDialogs";
+import { FocusMobileBar, FocusSidebar, PartnerFocus } from "./focus/FocusWidget";
 import { renderPanelContent } from "./TaskDialog";
 import { DayWizard } from "./today/DayWizard";
 import { groupHref, groupOf, GroupTabs, openWizard, rememberGroupPage, useWizardParam } from "./WorkTabs";
@@ -42,6 +45,7 @@ const NAV = [
   { page: "backlog", href: "/backlog", icon: ListTodo },
   { page: "recurring", href: "/tekrarlayan", icon: Repeat },
   { page: "dashboard", href: "/dashboard", icon: BarChart3 },
+  { page: "time", href: "/zaman", icon: Timer },
   { page: "settings", href: "/ayarlar", icon: Settings },
 ];
 const MOBILE_MAIN = ["work", "backlog", "recurring", "dashboard"];
@@ -88,7 +92,11 @@ function PartnerPresence() {
         />
       </span>
       <span className="hidden truncate sm:inline">
-        {online ? (
+        {state.focus[partner.id] ? (
+          <span className="inline-flex min-w-0 items-center gap-1">
+            {partner.name} · <PartnerFocus userId={partner.id} />
+          </span>
+        ) : online ? (
           <>
             {partner.name} · {PAGE_LABEL[p?.page ?? ""] ?? "çevrimiçi"}
             {task && <> · <span className="text-foreground">{task.title}</span></>}
@@ -272,6 +280,7 @@ export function AppShell({ page, children }: { page: string; children: ReactNode
           </Tooltip>
         </div>
         <nav className={cn("flex flex-col gap-0.5", collapsed && "items-center")}>{NAV.map((n) => navLink(n))}</nav>
+        <FocusSidebar collapsed={collapsed} />
         {sprint && !collapsed && (
           <div className="mt-4 rounded-md border p-2.5 text-xs text-muted-foreground">
             <p className="font-medium text-foreground">Sprint {sprint.number}</p>
@@ -334,7 +343,9 @@ export function AppShell({ page, children }: { page: string; children: ReactNode
           </div>
         </header>
 
-        <main className="flex-1 px-4 pt-4 pb-24 md:pb-8">{children}</main>
+        <main className="flex-1 px-4 pt-4 pb-32 md:pb-8">{children}</main>
+
+        <FocusMobileBar />
 
         {/* Mobile bottom nav */}
         <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
@@ -372,6 +383,7 @@ export function AppShell({ page, children }: { page: string; children: ReactNode
       {/* Task, form or epic details: a column on wide screens, over the page on smaller ones. */}
       <DetailPanel render={renderPanelContent} />
       <WizardHost />
+      <FocusHost />
     </div>
   );
 }

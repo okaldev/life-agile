@@ -40,3 +40,4 @@ One view of one sprint's numbers (`web/src/components/app/dashboard/SprintReport
 - Open tasks (not recurring), with SP. A click opens the task.
 - Missed: parts of the sprint's tasks, events and habit logs in the sprint dates marked "Yapılmadı". The count of past planned items that nobody marked.
 - Habits: logs per habit in the sprint dates (good: done and missed; bad: count).
+- Odak süresi: focus time per person in the sprint dates and SP per focus hour ([focus.md](focus.md)). Hidden for a person who does not share focus stats.

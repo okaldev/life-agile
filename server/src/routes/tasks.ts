@@ -389,7 +389,10 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     if (!row) throw new HttpError(404, "not found");
     if (row.user_id !== c.get("user").id) throw new HttpError(403, "own comments only");
     db.prepare("DELETE FROM comments WHERE id = ?").run(id);
+    recordHistory(db, row.task_id, c.get("user").id, [{ field: "comment.remove", oldValue: null, newValue: null }]);
     touch(c, row.task_id);
+    const task = getTask(db, row.task_id);
+    if (task) logActivity(db, c, "comment.remove", "task", row.task_id, `"${shortTitle(task)}" görevindeki yorumunu sildi`);
     return c.json({ ok: true });
   });
 

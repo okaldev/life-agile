@@ -5,6 +5,7 @@ import type {
   Bootstrap,
   Category,
   Epic,
+  FocusLive,
   Presence,
   RecurringRule,
   ServerEvent,
@@ -30,6 +31,7 @@ export interface State {
   tasks: Record<number, Task>;
   rules: RecurringRule[];
   presence: Record<number, Presence>;
+  focus: Record<number, FocusLive>;
   activity: Activity[];
   vapidPublicKey: string | null;
   today: string;
@@ -52,6 +54,7 @@ type Action =
   | { type: "users"; list: User[] }
   | { type: "rules"; list: RecurringRule[] }
   | { type: "presence"; p: Presence }
+  | { type: "focus"; userId: number; live: FocusLive | null }
   | { type: "activity"; list: Activity[]; prepend?: boolean }
   | { type: "view"; view: ViewFilter }
   | { type: "connected"; value: boolean }
@@ -69,6 +72,7 @@ const initial: State = {
   tasks: {},
   rules: [],
   presence: {},
+  focus: {},
   activity: [],
   vapidPublicKey: null,
   today: "",
@@ -96,6 +100,7 @@ function reducer(s: State, a: Action): State {
         tasks: Object.fromEntries(d.tasks.map((t) => [t.id, t])),
         rules: d.recurringRules,
         presence: Object.fromEntries(d.presence.map((p) => [p.userId, p])),
+        focus: Object.fromEntries(d.focus.map((f) => [f.userId, f])),
         vapidPublicKey: d.vapidPublicKey,
         today: d.today,
         sourceUrl: d.sourceUrl,
@@ -126,6 +131,12 @@ function reducer(s: State, a: Action): State {
       return { ...s, rules: a.list };
     case "presence":
       return { ...s, presence: { ...s.presence, [a.p.userId]: a.p } };
+    case "focus": {
+      const focus = { ...s.focus };
+      if (a.live) focus[a.userId] = a.live;
+      else delete focus[a.userId];
+      return { ...s, focus };
+    }
     case "activity":
       return { ...s, activity: a.prepend ? [...a.list, ...s.activity].slice(0, 100) : a.list };
     case "view":
@@ -230,6 +241,9 @@ export function StoreProvider({ page, children }: { page: string; children: Reac
         case "presence":
           dispatch({ type: "presence", p: ev.data });
           return;
+        case "focus.changed":
+          dispatch({ type: "focus", userId: ev.data.userId, live: ev.data.live });
+          break;
         case "activity":
           dispatch({ type: "activity", list: [ev.data], prepend: true });
           return;

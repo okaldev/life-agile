@@ -67,6 +67,20 @@ Class-table inheritance. The shared fields of a calendar item live in one table;
 - `event_rules.sp`, `bad_habits.sp`: default SP, copied to each new occurrence or log. A rule change also sets it on future planned occurrences.
 - The three views are recreated with `sp`. See [SP rules](#sp-rules).
 
+### v20: focus sessions
+See [focus.md](focus.md).
+- `focus_sessions`: `id`, `user_id`, `mode` (`open` | `timed`), `status` (`active` | `finished` | `cancelled` | `auto_stopped`), `phase` (`work` | `break` | `interrupted` | `review`, NULL when not active), `started_at`, `ended_at`, `expected_min`, `last_confirmed_at`, `block_id` (task part, set null on delete), `cancel_reason`, `note`, timestamps. Unique (`user_id`) where `status = 'active'`.
+- `focus_rounds`: `id`, `session_id` (cascade), `idx`, `work_min`, `break_min`, `extra_min`, `lost_min`, `note`. Unique (`session_id`, `idx`).
+- `focus_segments`: `id`, `session_id`, `round_id` (cascade), `kind` (`work` | `break` | `interruption`), `started_at`, `ended_at` (NULL = open), `task_id` (set null), `reason` (`phone` | `person` | `urgent` | `other`), `break_category` (`move` | `rest` | `food` | `screen` | `hobby` | `social` | `other`), `break_activity_id`, `note`.
+- `focus_session_tasks`: `session_id`, `task_id` (the tasks named for the session).
+- `focus_task_results`: `round_id`, `task_id`, `outcome` (`done` | `progress`), `note`.
+- `break_activities`: `id`, `user_id`, `category` (same list as `break_category`), `name` (for example "Ahşap"), `habit_id`, `archived`, `created_at`. Phase 2.
+- `focus_prefs`: `user_id`, `share_stats` (default 0), `check_min` (default 120). Phase 2 and 4.
+
+### v21: focus reminders and auto stop
+- `focus_reminders`: `id`, `session_id` (cascade), `remind_at`, `note`, `sent_at`.
+- `focus_sessions.stop_limit_at`: latest end the user can give to an auto-stopped session. `focus_sessions.stop_resolved` (default 1): 0 while the app must ask "Ne zaman bitirdin?".
+
 ### v12: task_embeddings
 `task_id` (PK, cascade delete), `model`, `text_hash` (SHA-1 of the embedded text), `vector` (256 float32, normalized), `updated_at`. Rebuilt when the text or the model changes. See [suggest.md](suggest.md).
 
@@ -106,7 +120,7 @@ v2 also adds `tasks.progress_manual` (0–100 or NULL) and `tasks.missed_at`. Si
 `id`, `title`, `note`, `kind`, `freq`, `weekdays_mask`, `start_time`, `end_time`, `start_date`, `active`, `deleted_at`, `created_by`, `created_at`.
 
 ### task_history (v5)
-`id`, `task_id` (cascade delete), `user_id`, `field`, `old_value`, `new_value` (JSON), `created_at`. One row per change: task fields (title, status, sp, priority, categoryId, sprintId, dueDate, assigneeIds, progressManual, unplannedAt, missedAt; description only as "changed"), `created`, `part.add/remove/move/status`, `checklist.add/done`, `comment`. Code: `server/src/domain/history.ts`.
+`id`, `task_id` (cascade delete), `user_id`, `field`, `old_value`, `new_value` (JSON), `created_at`. One row per change: task fields (title, status, sp, priority, categoryId, sprintId, dueDate, assigneeIds, progressManual, unplannedAt, missedAt; description only as "changed"), `created`, `part.add/remove/move/status`, `checklist.add/done`, `comment`, `comment.remove`. Code: `server/src/domain/history.ts`.
 
 ### task_assignees
 `task_id`, `user_id`. One or two rows per task.

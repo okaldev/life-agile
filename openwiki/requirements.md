@@ -63,7 +63,7 @@ Opens in the detail panel (side column on wide screens, slide-over on mid screen
 - New tasks (and generated recurring occurrences) start with priority "Düşük".
 - Açıklama: text or a muted "Açıklama ekle…"; click → textbox, blur saves, Esc cancels.
 - Kontrol listesi: a small "+ Kontrol listesi" link until it has items.
-- Yorumlar: list and one input.
+- Yorumlar: list and one input. The author sees a delete icon on hover on own comments; delete asks for confirmation.
 - New task: form layout (title, owner, SP, sprint, day/time; "Daha fazla" for description and details).
 
 ## Layout

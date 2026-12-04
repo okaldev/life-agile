@@ -29,6 +29,7 @@ Code: `server/src/realtime/hub.ts`, `web/src/lib/sse.ts`.
 | `calendarEvent.upsert` / `calendarEvent.delete` | event / `{id}` |
 | `eventRules.changed` | full event rule list |
 | `users.changed` | full user list (profile photo change) |
+| `focus.changed` | `{userId, live}`: running session of the user (`FocusLive`) or `null`. Also sent when the user's break kinds or focus settings change |
 
 Every event has `{by: userId, clientId}`.
 
@@ -36,7 +37,7 @@ Every event has `{by: userId, clientId}`.
 
 - The client sends `POST /api/presence {page, taskId}` on page load, on focus of a task, and every 60 s.
 - The server keeps presence in memory. A user is online while at least one stream is open.
-- The UI shows the partner avatar in the header with the page name, and a ring on the task card or row the partner focuses.
+- The UI shows the partner avatar in the header with the page name (or, while the partner has a focus session, its phase, task and work time), and a ring on the task card or row the partner focuses.
 - Pointing (`web/src/lib/hover.tsx`): the client also sends `{hover: "task:12" | "event:3" | "rule:2" | "retro:7" | null}`. Mouse: on enter after 120 ms, cleared 500 ms after leave. Touch: a tap counts. The partner sees a ring and a name tag on the same item on any screen size (the key is the item, not a pixel position). A page change clears it. This is enough for "which task are we talking about" in grooming and estimation; no WebSocket is needed.
 
 ## Conflicts
