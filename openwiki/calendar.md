@@ -107,7 +107,7 @@ The task panel, the event form and the habit log form use these, so a field look
 
 ## Marks: done / missed
 
-A part has status `planned`, `done` or `missed`. An event has the same three values (shown as Gerçekleşti / Gerçekleşmedi).
+A part has status `planned`, `done` or `missed`. An event has the same three values and uses the same top Yapıldı / Yapılmadı bar (`MarkButtons`) in its detail panel and in "İşaretlenmemiş".
 
 - A task with exactly one part follows the part:
   - part `done` → task `done`

@@ -491,4 +491,8 @@ export const MIGRATIONS: Migration[] = [
   ALTER TABLE focus_sessions ADD COLUMN stop_limit_at TEXT;
   ALTER TABLE focus_sessions ADD COLUMN stop_resolved INTEGER NOT NULL DEFAULT 1;
   `,
+  // 22: per-person habit goal unit ("count" times per period, or "minutes" duration per period).
+  `
+  ALTER TABLE habit_members ADD COLUMN target_unit TEXT NOT NULL DEFAULT 'count' CHECK (target_unit IN ('count', 'minutes'));
+  `,
 ];

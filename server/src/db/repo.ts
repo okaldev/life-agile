@@ -10,6 +10,7 @@ import type {
   HabitLog,
   HabitMember,
   HabitPeriod,
+  HabitTargetUnit,
   NotificationPrefs,
   RecurringRule,
   RetroItem,
@@ -235,6 +236,7 @@ function mapHabitMember(r: Row): HabitMember {
     userId: r.user_id,
     targetPeriod: (r.target_period === "week" || r.target_period === "month" ? r.target_period : "day") as HabitPeriod,
     targetCount: Number(r.target_count ?? 1),
+    targetUnit: (r.target_unit === "minutes" ? "minutes" : "count") as HabitTargetUnit,
     joinedDate: r.joined_date,
   };
 }

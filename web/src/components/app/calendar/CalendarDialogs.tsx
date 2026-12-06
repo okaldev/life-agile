@@ -10,7 +10,7 @@ import { api } from "@/lib/api";
 import { longDate, shortDate } from "@/lib/dates";
 import { useStore } from "@/lib/store";
 import { CategoryDot, SpBadge } from "../common";
-import { BLOCK_STATUS_LABEL, EVENT_STATUS_LABEL, kindMeta } from "./eventMeta";
+import { BLOCK_STATUS_LABEL, kindMeta } from "./eventMeta";
 
 export const timeLabel = (x: { startTime: string | null; endTime: string | null }) =>
   x.startTime ? `${x.startTime}${x.endTime ? `–${x.endTime}` : ""}` : "Tüm gün";
@@ -28,10 +28,11 @@ export function MarkButtons({
 }) {
   return (
     <div className="flex flex-wrap gap-1.5">
-      <Button size={size} variant={status === "done" ? "default" : "outline"} onClick={() => onChange("done")}>
+      <Button type="button" size={size} variant={status === "done" ? "default" : "outline"} onClick={() => onChange("done")}>
         <Check className="size-4" /> {labels.done}
       </Button>
       <Button
+        type="button"
         size={size}
         variant={status === "missed" ? "destructive" : "outline"}
         onClick={() => onChange("missed")}
@@ -39,7 +40,7 @@ export function MarkButtons({
         <X className="size-4" /> {labels.missed}
       </Button>
       {status !== "planned" && (
-        <Button size={size} variant="ghost" onClick={() => onChange("planned")}>
+        <Button type="button" size={size} variant="ghost" onClick={() => onChange("planned")}>
           Geri al
         </Button>
       )}
@@ -199,7 +200,7 @@ export function UnmarkedPanel({ items, onChanged }: { items: UnmarkedItem[]; onC
               <MarkButtons
                 size="sm"
                 status={it.status}
-                labels={it.kind === "event" ? EVENT_STATUS_LABEL : BLOCK_STATUS_LABEL}
+                labels={BLOCK_STATUS_LABEL}
                 onChange={(s) => void mark(it, s)}
               />
             </div>

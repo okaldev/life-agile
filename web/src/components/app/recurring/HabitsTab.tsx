@@ -1,6 +1,6 @@
 // Good or bad habits tab of the Tekrarlayanlar page: my tracked habits with personal goals,
 // other people's habits I can join, quick log, add, edit and archive. See openwiki/habits.md.
-import type { BadHabit, HabitKind, HabitMember, HabitPeriod, HabitStats } from "@shared/types.ts";
+import type { BadHabit, HabitKind, HabitMember, HabitPeriod, HabitStats, HabitTargetUnit } from "@shared/types.ts";
 import { Archive, ArchiveRestore, Check, Flame, Plus, Sparkles, Trophy, UserMinus, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -13,7 +13,7 @@ import { HABIT_COLORS, HABIT_KIND } from "../calendar/HabitLogForm";
 import { EmptyState, UserAvatar } from "../common";
 import { usePanel } from "../DetailPanel";
 import { SpProp } from "../ItemFields";
-import { HabitTargetPicker, periodLabel, streakUnit, targetLabel, WeekBars } from "../HabitBits";
+import { HabitTargetPicker, periodLabel, progressText, streakUnit, targetLabel, WeekBars } from "../HabitBits";
 
 function Stat({ label, value, className, title }: { label: string; value: React.ReactNode; className?: string; title?: string }) {
   return (
@@ -40,9 +40,11 @@ function HabitRow({
   const good = habit.kind === "good";
   const [busy, setBusy] = useState(false);
 
-  /** Good habit: one tap logs today for me. Bad habit: the form opens (time and note help later). */
+  const timedGoal = member.targetUnit === "minutes";
+
+  /** Good count habit: one tap logs today. Bad or duration-goal habit: opens the form so time can be entered. */
   const log = async () => {
-    if (!good) return panel.open({ kind: "habit", draft: { habitId: habit.id, kind: habit.kind, date: state.today } });
+    if (!good || timedGoal) return panel.open({ kind: "habit", draft: { habitId: habit.id, kind: habit.kind, date: state.today } });
     setBusy(true);
     try {
       await api.post("/api/habit-logs", { habitId: habit.id, date: state.today });
@@ -53,8 +55,8 @@ function HabitRow({
     }
   };
 
-  const setTarget = async (targetPeriod: HabitPeriod, targetCount: number) => {
-    await api.put(`/api/habits/${habit.id}/member`, { targetPeriod, targetCount });
+  const setTarget = async (targetPeriod: HabitPeriod, targetCount: number, targetUnit: HabitTargetUnit) => {
+    await api.put(`/api/habits/${habit.id}/member`, { targetPeriod, targetCount, targetUnit });
     onLogged();
   };
 
@@ -93,7 +95,8 @@ function HabitRow({
             kind={habit.kind}
             period={member.targetPeriod}
             count={member.targetCount}
-            onChange={(p, c) => void setTarget(p, c)}
+            unit={member.targetUnit}
+            onChange={(p, c, u) => void setTarget(p, c, u)}
           />
         )}
         {/* Default SP of a new log (the log form can change it). */}
@@ -103,14 +106,14 @@ function HabitRow({
         {!habit.archived && (
           <Button
             size="sm"
-            variant={good && stats?.loggedToday ? "secondary" : "outline"}
+            variant={good && !timedGoal && stats?.loggedToday ? "secondary" : "outline"}
             className="h-8 shrink-0"
-            disabled={busy || (good && stats?.loggedToday)}
-            title={good && stats?.loggedToday ? "Bugün kaydedildi. Başka bir gün için takvimi kullan." : undefined}
+            disabled={busy || (good && !timedGoal && stats?.loggedToday)}
+            title={good && !timedGoal && stats?.loggedToday ? "Bugün kaydedildi. Başka bir gün için takvimi kullan." : undefined}
             onClick={() => void log()}
           >
-            {good ? <Check className="size-4" /> : <Plus className="size-4" />}
-            {good ? (stats?.loggedToday ? "Bugün yapıldı" : "Bugün yaptım") : "Kaydet"}
+            {good && !timedGoal ? <Check className="size-4" /> : <Plus className="size-4" />}
+            {good && !timedGoal ? (stats?.loggedToday ? "Bugün yapıldı" : "Bugün yaptım") : "Kaydet"}
           </Button>
         )}
         {!habit.archived && (
@@ -142,9 +145,9 @@ function HabitRow({
             <>
               <Stat
                 label={periodLabel(stats.targetPeriod)}
-                value={`${stats.periodDone}/${stats.targetCount}`}
+                value={progressText(stats.periodDone, stats.targetCount, stats.targetUnit)}
                 className={stats.periodMet ? "text-emerald-600" : "text-foreground"}
-                title={`Hedef: ${targetLabel(habit.kind, stats.targetPeriod, stats.targetCount)}`}
+                title={`Hedef: ${targetLabel(habit.kind, stats.targetPeriod, stats.targetCount, stats.targetUnit)}`}
               />
               <Stat
                 label="Seri"
@@ -183,9 +186,9 @@ function HabitRow({
               {stats.targetCount > 0 && (
                 <Stat
                   label={periodLabel(stats.targetPeriod)}
-                  value={`${stats.periodDone}/${stats.targetCount}`}
+                  value={progressText(stats.periodDone, stats.targetCount, stats.targetUnit)}
                   className={stats.periodMet ? "text-emerald-600" : "text-red-500"}
-                  title={`Limit: ${targetLabel(habit.kind, stats.targetPeriod, stats.targetCount)}`}
+                  title={`Limit: ${targetLabel(habit.kind, stats.targetPeriod, stats.targetCount, stats.targetUnit)}`}
                 />
               )}
               <Stat label="Bu hafta" value={stats.thisWeek} title={`Geçen hafta bu güne kadar: ${stats.lastWeekToDate}`} />
@@ -227,7 +230,7 @@ function OtherHabitRow({ habit, onJoined }: { habit: BadHabit; onJoined: () => v
           return (
             <span key={u.id} className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5">
               <UserAvatar user={u} className="size-4 text-[8px]" />
-              {u.name} · {targetLabel(habit.kind, m.targetPeriod, m.targetCount)}
+              {u.name} · {targetLabel(habit.kind, m.targetPeriod, m.targetCount, m.targetUnit)}
             </span>
           );
         })}
@@ -254,10 +257,12 @@ export function HabitsTab({ kind }: { kind: HabitKind }) {
   const [color, setColor] = useState(HABIT_COLORS[kind][0]);
   const [targetPeriod, setTargetPeriod] = useState<HabitPeriod>("day");
   const [targetCount, setTargetCount] = useState(kind === "good" ? 1 : 0);
+  const [targetUnit, setTargetUnit] = useState<HabitTargetUnit>("count");
 
   useEffect(() => {
     setTargetPeriod("day");
     setTargetCount(kind === "good" ? 1 : 0);
+    setTargetUnit("count");
     setColor(HABIT_COLORS[kind][0]);
   }, [kind]);
 
@@ -268,7 +273,7 @@ export function HabitsTab({ kind }: { kind: HabitKind }) {
   const add = async (e: { preventDefault(): void }) => {
     e.preventDefault();
     if (!name.trim()) return;
-    await api.post("/api/habits", { name, color, kind, targetPeriod, targetCount });
+    await api.post("/api/habits", { name, color, kind, targetPeriod, targetCount, targetUnit });
     setName("");
   };
 
@@ -314,9 +319,11 @@ export function HabitsTab({ kind }: { kind: HabitKind }) {
           kind={kind}
           period={targetPeriod}
           count={targetCount}
-          onChange={(p, c) => {
+          unit={targetUnit}
+          onChange={(p, c, u) => {
             setTargetPeriod(p);
             setTargetCount(c);
+            setTargetUnit(u);
           }}
         />
         <Button type="submit" size="sm" variant="secondary" disabled={!name.trim()}>

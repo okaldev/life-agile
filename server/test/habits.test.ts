@@ -133,3 +133,39 @@ test("per-person habit membership: stats only include habits the user tracks", a
   assert.equal(u2Stats[0].cleanDays, 3);
   db.close();
 });
+
+test("duration-based habit targets (minutes/hours per period)", async () => {
+  const { motivationMessages } = await import("../src/domain/habits.ts");
+  const study: BadHabit = { ...habit, id: 4, name: "İngilizce", kind: "good" };
+  // Target: 3 hours (180 min) per week. Met in previous week (200 min) and this week (180 min) -> 2-week streak.
+  const s = habitStats(
+    study,
+    [
+      { date: "2026-11-24", minutes: 90 },
+      { date: "2026-11-27", minutes: 110 },
+      { date: "2026-12-01", minutes: 120 },
+      { date: "2026-12-02", minutes: 60 },
+    ],
+    today,
+    { targetPeriod: "week", targetCount: 180, targetUnit: "minutes", joinedDate: "2026-11-01" },
+  );
+  assert.equal(s.targetUnit, "minutes");
+  assert.equal(s.periodDone, 180);
+  assert.equal(s.periodMet, true);
+  assert.equal(s.streak, 2);
+  assert.match(motivationMessages([s])[0].text, /2 haftadır İngilizce hedefini tutturuyorsun/);
+
+  // Bad habit with 2-hour (120 min) weekly limit: 150 min exceeds the limit.
+  const screen: BadHabit = { ...habit, id: 5, name: "Ekran", kind: "bad" };
+  const b = habitStats(
+    screen,
+    [
+      { date: "2026-12-01", minutes: 90 },
+      { date: "2026-12-02", minutes: 60 },
+    ],
+    today,
+    { targetPeriod: "week", targetCount: 120, targetUnit: "minutes", joinedDate: "2026-11-01" },
+  );
+  assert.equal(b.periodDone, 150);
+  assert.equal(b.periodMet, false);
+});

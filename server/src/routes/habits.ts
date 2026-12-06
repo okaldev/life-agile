@@ -24,11 +24,18 @@ function habitPeriod(x: unknown): "day" | "week" | "month" {
   throw new HttpError(400, "targetPeriod must be day, week or month");
 }
 
-function habitTargetCount(kind: "bad" | "good", x: unknown): number {
-  const def = kind === "good" ? 1 : 0;
+function habitUnit(x: unknown): "count" | "minutes" {
+  if (x === undefined || x === null || x === "count") return "count";
+  if (x === "minutes") return "minutes";
+  throw new HttpError(400, "targetUnit must be count or minutes");
+}
+
+function habitTargetCount(kind: "bad" | "good", unit: "count" | "minutes", x: unknown): number {
+  const def = kind === "good" ? (unit === "minutes" ? 60 : 1) : 0;
   if (x === undefined || x === null) return def;
-  const min = kind === "good" ? 1 : 0;
-  return v.int(x, "targetCount", min, 31, false)!;
+  const min = kind === "good" ? (unit === "minutes" ? 15 : 1) : 0;
+  const max = unit === "minutes" ? 43200 : 31;
+  return v.int(x, "targetCount", min, max, false)!;
 }
 
 type Row = Record<string, any>;
@@ -78,7 +85,8 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const kind = habitKind(b.kind);
     const color = v.str(b.color ?? DEFAULT_COLOR[kind], "color", 20) || DEFAULT_COLOR[kind];
     const targetPeriod = habitPeriod(b.targetPeriod);
-    const targetCount = habitTargetCount(kind, b.targetCount);
+    const targetUnit = habitUnit(b.targetUnit);
+    const targetCount = habitTargetCount(kind, targetUnit, b.targetCount);
     const me = c.get("user").id;
     const memberIds: number[] = Array.isArray(b.memberIds) && b.memberIds.length > 0 ? b.memberIds.map((x: unknown) => logUser(db, c, x)) : [me];
     const joined = today();
@@ -88,9 +96,9 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
         .run(name, color, me, kind, v.points(b.sp, "sp"));
       const habitId = Number(res.lastInsertRowid);
       const ins = db.prepare(
-        "INSERT OR IGNORE INTO habit_members (habit_id, user_id, target_period, target_count, joined_date) VALUES (?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO habit_members (habit_id, user_id, target_period, target_count, target_unit, joined_date) VALUES (?, ?, ?, ?, ?, ?)",
       );
-      for (const uid of memberIds) ins.run(habitId, uid, targetPeriod, targetCount, joined);
+      for (const uid of memberIds) ins.run(habitId, uid, targetPeriod, targetCount, targetUnit, joined);
       return habitId;
     });
     const habit = getHabit(db, id)!;
@@ -115,7 +123,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     return c.json(getHabit(db, id));
   });
 
-  /** Join a habit or update a member's personal target (period and count). */
+  /** Join a habit or update a member's personal target (period, count, and unit). */
   app.put("/habits/:id/member", async (c) => {
     const id = idParam(c);
     const row = getHabitRow(db, id);
@@ -123,12 +131,16 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const b = await body(c);
     const userId = logUser(db, c, b.userId);
     const targetPeriod = habitPeriod(b.targetPeriod);
-    const targetCount = habitTargetCount(kind, b.targetCount);
+    const targetUnit = habitUnit(b.targetUnit);
+    const targetCount = habitTargetCount(kind, targetUnit, b.targetCount);
     db.prepare(
-      `INSERT INTO habit_members (habit_id, user_id, target_period, target_count, joined_date)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(habit_id, user_id) DO UPDATE SET target_period = excluded.target_period, target_count = excluded.target_count`,
-    ).run(id, userId, targetPeriod, targetCount, today());
+      `INSERT INTO habit_members (habit_id, user_id, target_period, target_count, target_unit, joined_date)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(habit_id, user_id) DO UPDATE SET
+         target_period = excluded.target_period,
+         target_count = excluded.target_count,
+         target_unit = excluded.target_unit`,
+    ).run(id, userId, targetPeriod, targetCount, targetUnit, today());
     emitHabits(db, c);
     return c.json(getHabit(db, id));
   });

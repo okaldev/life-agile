@@ -11,9 +11,9 @@ Code: `server/src/routes/habits.ts`, `server/src/domain/habits.ts`, `web/src/com
 
 ## Rules
 
-- A habit (`bad_habits`) is a shared definition (name, color, kind, optional default SP). People track it independently through `habit_members` (v19), which stores each member's `target_period` (`day`, `week`, or `month`), `target_count`, and `joined_date`.
+- A habit (`bad_habits`) is a shared definition (name, color, kind, optional default SP). People track it independently through `habit_members` (v19/v22), which stores each member's `target_period` (`day`, `week`, or `month`), `target_count`, `target_unit` (`count` for times per period, or `minutes` for duration per period), and `joined_date`.
 - Creating a habit adds the creator as a member. Another user can see active habits they do not track under "Diğer alışkanlıklar" and join with one click (`PUT /api/habits/:id/member`). A member can leave at any time (`DELETE /api/habits/:id/member`); past logs stay intact. Logging a habit for a user also adds them as a member if they are not one yet.
-- Each member chooses their own target: for example, user A can set "Kitap okuma" to 2 times per week while user B sets 3 times per week. Good habits default to daily (`day`, `1`); bad habits default to never (`day`, `0`) or an optional period limit (e.g., max 1 per week).
+- Each member chooses their own target by count or hours: for example, user A can set "Kitap okuma" to 2 times per week or 3 hours per week while user B sets 3 times per week. Good habits default to daily (`day`, `1`, `count`); bad habits default to never (`day`, `0`, `count`) or an optional count/duration limit (e.g., max 2 hours per week).
 - A log (`habit_logs`) is one time the habit happened: who did it (`user_id`, default the current user), date, optional start and end time, note, and a `status`. A bad habit log is a fact (`status` is always `done`). A good habit log can also be `planned` or `missed`.
 - An end time needs a start time and must be after it; otherwise the end time is dropped.
 - A habit with logs is archived, not deleted (`DELETE /api/habits/:id` archives it). A habit without logs is deleted. An archived habit takes no new logs, its old logs still show on the calendar, and it leaves the dashboard.

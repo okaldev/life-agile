@@ -202,7 +202,9 @@ export function activeHabitStats(db: DB, todayDate: string, userId: number | nul
           minutes: logMinutes(r.start_time, r.end_time),
         })),
         todayDate,
-        member ? { targetPeriod: member.targetPeriod, targetCount: member.targetCount, joinedDate: member.joinedDate } : undefined,
+        member
+          ? { targetPeriod: member.targetPeriod, targetCount: member.targetCount, targetUnit: member.targetUnit, joinedDate: member.joinedDate }
+          : undefined,
       );
     });
 }

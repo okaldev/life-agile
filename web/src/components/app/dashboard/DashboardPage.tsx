@@ -21,7 +21,7 @@ import { useStore } from "@/lib/store";
 import { RETRO_LABEL } from "@/lib/strings";
 import { cn } from "@/lib/utils";
 import { CategoryDot, EmptyState, UserAvatar, fmtSp, spLabel } from "../common";
-import { periodLabel, streakUnit, targetLabel, WeekBars } from "../HabitBits";
+import { periodLabel, progressText, streakUnit, targetLabel, WeekBars } from "../HabitBits";
 
 import { AXIS, Panel, SOURCE_COLOR, Tile, TOOLTIP } from "./parts";
 import { SprintReport, useSprintReport } from "./SprintReport";
@@ -116,7 +116,7 @@ function GoodHabitsPanel({ habits, person, className }: { habits: HabitStats[]; 
                 <span className="truncate text-sm font-medium">{h.name}</span>
                 {person != null ? (
                   <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                    {targetLabel("good", h.targetPeriod, h.targetCount)}
+                    {targetLabel("good", h.targetPeriod, h.targetCount, h.targetUnit)}
                   </span>
                 ) : (
                   def && (
@@ -131,10 +131,10 @@ function GoodHabitsPanel({ habits, person, className }: { habits: HabitStats[]; 
               </div>
               <div className="flex items-end gap-4 text-xs text-muted-foreground tabular-nums">
                 {person != null && (
-                  <div title={`Hedef: ${targetLabel("good", h.targetPeriod, h.targetCount)}`}>
+                  <div title={`Hedef: ${targetLabel("good", h.targetPeriod, h.targetCount, h.targetUnit)}`}>
                     <p>{periodLabel(h.targetPeriod)}</p>
                     <p className={cn("text-base font-semibold", h.periodMet ? "text-emerald-600" : "text-foreground")}>
-                      {h.periodDone}/{h.targetCount}
+                      {progressText(h.periodDone, h.targetCount, h.targetUnit)}
                     </p>
                   </div>
                 )}
@@ -258,7 +258,7 @@ function HabitsPanel({ habits, person, className }: { habits: HabitStats[]; pers
                 <span className="truncate text-sm font-medium">{h.name}</span>
                 {person != null && h.targetCount > 0 ? (
                   <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                    {targetLabel("bad", h.targetPeriod, h.targetCount)}
+                    {targetLabel("bad", h.targetPeriod, h.targetCount, h.targetUnit)}
                   </span>
                 ) : (
                   person == null &&
@@ -289,10 +289,10 @@ function HabitsPanel({ habits, person, className }: { habits: HabitStats[]; pers
                   </p>
                 </div>
                 {person != null && h.targetCount > 0 && (
-                  <div title={`Limit: ${targetLabel("bad", h.targetPeriod, h.targetCount)}`}>
+                  <div title={`Limit: ${targetLabel("bad", h.targetPeriod, h.targetCount, h.targetUnit)}`}>
                     <p>{periodLabel(h.targetPeriod)}</p>
                     <p className={cn("text-base font-semibold", h.periodMet ? "text-emerald-600" : "text-red-500")}>
-                      {h.periodDone}/{h.targetCount}
+                      {progressText(h.periodDone, h.targetCount, h.targetUnit)}
                     </p>
                   </div>
                 )}

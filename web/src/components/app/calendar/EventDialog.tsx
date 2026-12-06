@@ -6,9 +6,11 @@ import { Button } from "@/components/ui/button";
 import { PanelDescription as DialogDescription, PanelFooter as DialogFooter, PanelHeader as DialogHeader, PanelTitle as DialogTitle } from "../DetailPanel";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+import { fmt } from "@/lib/dates";
 import { useStore } from "@/lib/store";
 import { WEEKDAY_SHORT } from "@/lib/strings";
 import { cn } from "@/lib/utils";
+import { MarkButtons, timeLabel } from "./CalendarDialogs";
 import { EVENT_KINDS } from "./eventMeta";
 import { useConfirm } from "../ConfirmDialog";
 import { MarkProp, PeopleProp, SpProp, WhenProp } from "../ItemFields";
@@ -134,6 +136,11 @@ export function EventForm({ draft, onClose }: { draft: EventDraft; onClose: () =
         ? WEEKDAY_SHORT.filter((_, i) => mask & (1 << i)).join(", ") || "gün seçin"
         : REPEAT_LABEL[repeat];
 
+  const quickMark = async (status: MarkStatus) => {
+    set({ status });
+    if (draft.id) await api.patch(`/api/calendar-events/${draft.id}`, { status });
+  };
+
   return (
     <form onSubmit={save}>
       <DialogHeader className="space-y-1 border-b p-4 pr-12">
@@ -159,12 +166,23 @@ export function EventForm({ draft, onClose }: { draft: EventDraft; onClose: () =
           {editing && (
             <>
               <span className="px-0.5">·</span>
-              <MarkProp look="inline" status={d.status} onChange={(status) => set({ status })} />
+              <MarkProp look="inline" status={d.status} onChange={(status) => void quickMark(status)} />
             </>
           )}
         </div>
       </DialogHeader>
       <div className="space-y-4 p-4">
+        {editing && d.status === "planned" && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2">
+            <span className="text-sm">
+              <span className="text-muted-foreground">Bu etkinlik · </span>
+              {fmt(d.date, "d MMM EEE")} {timeLabel({ startTime: d.startTime, endTime: d.endTime })}
+            </span>
+            <div className="ml-auto">
+              <MarkButtons size="sm" status="planned" onChange={(s) => void quickMark(s)} />
+            </div>
+          </div>
+        )}
         <div className="flex flex-wrap gap-1.5">
           <WhenProp
             value={{ date: d.date, endDate: d.endDate, startTime: d.startTime, endTime: d.endTime }}

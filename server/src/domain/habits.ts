@@ -1,5 +1,5 @@
 // Habit stats and motivation messages (pure). Definitions: openwiki/habits.md.
-import type { BadHabit, HabitPeriod, HabitStats, MotivationMessage } from "../../../shared/types.ts";
+import type { BadHabit, HabitPeriod, HabitStats, HabitTargetUnit, MotivationMessage } from "../../../shared/types.ts";
 import { addDays, daysBetween, weekStart, weekdayIndex } from "./time.ts";
 
 const WEEKS = 8;
@@ -15,6 +15,7 @@ export interface HabitLogLite {
 export interface HabitTargetOptions {
   targetPeriod?: HabitPeriod;
   targetCount?: number;
+  targetUnit?: HabitTargetUnit;
   joinedDate?: string;
 }
 
@@ -40,7 +41,8 @@ export function habitStats(
   opts?: HabitTargetOptions,
 ): HabitStats {
   const targetPeriod: HabitPeriod = opts?.targetPeriod ?? "day";
-  const targetCount = opts?.targetCount ?? (habit.kind === "good" ? 1 : 0);
+  const targetUnit: HabitTargetUnit = opts?.targetUnit ?? "count";
+  const targetCount = opts?.targetCount ?? (habit.kind === "good" ? (targetUnit === "minutes" ? 60 : 1) : 0);
   const baseDate = opts?.joinedDate ?? habit.createdDate;
   const items = logs.map((l) => (typeof l === "string" ? { date: l, minutes: 0 } : l)).filter((l) => l.date <= todayDate);
   const dates = items.map((l) => l.date).sort();
@@ -74,17 +76,27 @@ export function habitStats(
     }
   }
 
-  const dayCounts = new Map<string, number>();
-  for (const d of dates) dayCounts.set(d, (dayCounts.get(d) ?? 0) + 1);
-  const loggedToday = (dayCounts.get(todayDate) ?? 0) > 0;
+  const dayTotals = new Map<string, number>();
+  const dayLogCounts = new Map<string, number>();
+  for (const it of items) {
+    dayLogCounts.set(it.date, (dayLogCounts.get(it.date) ?? 0) + 1);
+    const val = targetUnit === "minutes" ? it.minutes : 1;
+    dayTotals.set(it.date, (dayTotals.get(it.date) ?? 0) + val);
+  }
+  const loggedToday = (dayLogCounts.get(todayDate) ?? 0) > 0;
   const thisWeek = count(thisWeekStart, todayDate);
+  const thisWeekMinutes = minutes(thisWeekStart, todayDate);
   const curMonth = todayDate.slice(0, 7);
   const periodDone =
     targetPeriod === "day"
-      ? (dayCounts.get(todayDate) ?? 0)
+      ? (dayTotals.get(todayDate) ?? 0)
       : targetPeriod === "week"
-        ? thisWeek
-        : dates.filter((d) => d.slice(0, 7) === curMonth).length;
+        ? targetUnit === "minutes"
+          ? thisWeekMinutes
+          : thisWeek
+        : items
+            .filter((it) => it.date.slice(0, 7) === curMonth)
+            .reduce((s, it) => s + (targetUnit === "minutes" ? it.minutes : 1), 0);
   const goal = Math.max(1, targetCount);
   const periodMet = habit.kind === "good" ? periodDone >= goal : periodDone <= targetCount;
 
@@ -92,7 +104,7 @@ export function habitStats(
   let streak = 0;
   let longestStreak90 = 0;
   if (targetPeriod === "day") {
-    const met = (d: string) => (dayCounts.get(d) ?? 0) >= goal;
+    const met = (d: string) => (dayTotals.get(d) ?? 0) >= goal;
     for (let d = met(todayDate) ? todayDate : addDays(todayDate, -1); met(d); d = addDays(d, -1)) streak++;
     if (from <= todayDate) {
       let run = 0;
@@ -104,12 +116,12 @@ export function habitStats(
       }
     }
   } else if (targetPeriod === "week") {
-    const weekCounts = new Map<string, number>();
-    for (const d of dates) {
-      const ws = weekStart(d);
-      weekCounts.set(ws, (weekCounts.get(ws) ?? 0) + 1);
+    const weekTotals = new Map<string, number>();
+    for (const it of items) {
+      const ws = weekStart(it.date);
+      weekTotals.set(ws, (weekTotals.get(ws) ?? 0) + (targetUnit === "minutes" ? it.minutes : 1));
     }
-    const met = (ws: string) => (weekCounts.get(ws) ?? 0) >= goal;
+    const met = (ws: string) => (weekTotals.get(ws) ?? 0) >= goal;
     for (let ws = met(thisWeekStart) ? thisWeekStart : lastWeekStart; met(ws); ws = addDays(ws, -7)) streak++;
     let run = 0;
     for (let i = 12; i >= 0; i--) {
@@ -118,12 +130,12 @@ export function habitStats(
       longestStreak90 = Math.max(longestStreak90, run);
     }
   } else {
-    const monthCounts = new Map<string, number>();
-    for (const d of dates) {
-      const ym = d.slice(0, 7);
-      monthCounts.set(ym, (monthCounts.get(ym) ?? 0) + 1);
+    const monthTotals = new Map<string, number>();
+    for (const it of items) {
+      const ym = it.date.slice(0, 7);
+      monthTotals.set(ym, (monthTotals.get(ym) ?? 0) + (targetUnit === "minutes" ? it.minutes : 1));
     }
-    const met = (ym: string) => (monthCounts.get(ym) ?? 0) >= goal;
+    const met = (ym: string) => (monthTotals.get(ym) ?? 0) >= goal;
     for (let ym = met(curMonth) ? curMonth : prevMonth(curMonth); met(ym); ym = prevMonth(ym)) streak++;
     const recent: string[] = [];
     for (let ym = curMonth, i = 0; i < 12; i++, ym = prevMonth(ym)) recent.push(ym);
@@ -142,7 +154,7 @@ export function habitStats(
     thisWeek,
     lastWeek: count(lastWeekStart, addDays(thisWeekStart, -1)),
     lastWeekToDate: count(lastWeekStart, lastWeekToDateEnd),
-    thisWeekMinutes: minutes(thisWeekStart, todayDate),
+    thisWeekMinutes,
     lastWeekToDateMinutes: minutes(lastWeekStart, lastWeekToDateEnd),
     last30: count(addDays(todayDate, -29), todayDate),
     weekly,
@@ -152,6 +164,7 @@ export function habitStats(
     activeDays30: days.filter((d) => d >= addDays(todayDate, -29)).length,
     targetPeriod,
     targetCount,
+    targetUnit,
     periodDone,
     periodMet,
     streak,
@@ -161,9 +174,12 @@ export function habitStats(
 }
 
 const hours = (min: number) => {
+  if (min > 0 && min < 60) return `${min} dk`;
   const h = Math.round((min / 60) * 10) / 10;
   return `${String(h).replace(".", ",")} saat`;
 };
+
+const fmtVal = (v: number, unit: HabitTargetUnit) => (unit === "minutes" ? hours(v) : String(v));
 
 /**
  * Motivation lines from one person's habit stats, best first. Only good news: a streak, a clean run,
@@ -214,15 +230,16 @@ export function motivationMessages(stats: HabitStats[]): MotivationMessage[] {
           out.push({
             ...base,
             id: `good-period-met:${s.habitId}:${s.periodDone}`,
-            text: `${thisLabel} ${s.name} hedefini tamamladın (${s.periodDone}/${s.targetCount})!`,
+            text: `${thisLabel} ${s.name} hedefini tamamladın (${fmtVal(s.periodDone, s.targetUnit)}/${fmtVal(s.targetCount, s.targetUnit)})!`,
             score: 85 + s.periodDone,
           });
         } else if (s.streak >= 2) {
           const left = Math.max(1, s.targetCount - s.periodDone);
+          const leftText = s.targetUnit === "minutes" ? `${hours(left)} daha` : `${left} kez daha`;
           out.push({
             ...base,
             id: `good-period-keep:${s.habitId}:${s.streak}:${left}`,
-            text: `${s.name} serin ${s.streak} ${unit}. ${inLabel} ${left} kez daha yap, seriyi bozma.`,
+            text: `${s.name} serin ${s.streak} ${unit}. ${inLabel} ${leftText} yap, seriyi bozma.`,
             score: 80 + s.streak,
           });
         }

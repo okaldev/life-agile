@@ -67,13 +67,16 @@ export interface EventRule {
 
 export type HabitKind = "bad" | "good";
 export type HabitPeriod = "day" | "week" | "month";
+export type HabitTargetUnit = "count" | "minutes";
 
 /** Per-person membership and goal for a habit. */
 export interface HabitMember {
   userId: number;
   targetPeriod: HabitPeriod;
-  /** Good habit: minimum times per period (>= 1). Bad habit: maximum allowed per period (0 = avoid). */
+  /** Good habit: minimum times or minutes per period. Bad habit: maximum allowed per period (0 = avoid). */
   targetCount: number;
+  /** "count" (times per period) or "minutes" (logged duration per period). */
+  targetUnit: HabitTargetUnit;
   /** Local date (YYYY-MM-DD) the user started tracking this habit. */
   joinedDate: string;
 }
@@ -138,10 +141,11 @@ export interface HabitStats {
   everLogged: boolean;
   /** Days with a log in the last 30 days. */
   activeDays30: number;
-  /** Goal period (day, week, month) and target count for this person. */
+  /** Goal period (day, week, month), target value, and unit ("count" or "minutes") for this person. */
   targetPeriod: HabitPeriod;
   targetCount: number;
-  /** Done logs in the current period (today, this week, or this month). */
+  targetUnit: HabitTargetUnit;
+  /** Done logs (count) or logged minutes in the current period (today, this week, or this month). */
   periodDone: number;
   /** True when the current period meets the goal (good: >= targetCount; bad: <= targetCount). */
   periodMet: boolean;
