@@ -180,6 +180,7 @@ export function mapRule(r: Row): RecurringRule {
     freq: r.freq,
     weekdaysMask: r.weekdays_mask,
     timesPerWeek: r.times_per_week ?? null,
+    dayOfMonth: r.day_of_month ?? null,
     startTime: r.start_time ?? null,
     endTime: r.end_time ?? null,
     defaultSp: r.default_sp ?? null,

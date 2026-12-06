@@ -12,6 +12,7 @@ Recurring rules are duties with a fixed plan, for example work hours. The UI cal
 - Optional `start_time` and `end_time`. Without time the task shows in the calendar "all day" row.
 - Assignees: one or both users. Category. `default_sp`.
 - "Haftada N kez" (`times_per_week`, v8, 1–7): no fixed days and no time (`freq=weekly`, mask 0). Each sprint gets N undated occurrences with `occurrence_date = "<week start>#<n>"` (unique per rule; sorts inside its week). The user drags them from the calendar side list onto a day. Unfinished ones are marked missed when the sprint closes, like other occurrences. Cards show "n/N".
+- "Ayda bir" (`day_of_month`, v24, 1–31): fires once a month on the chosen day (clamps to the last day of shorter months, e.g., 31st fires on Feb 28/29), with optional time (`freq=weekly`, mask 0).
 
 Form (`RuleForm`, `web/src/components/app/recurring/RecurringPage.tsx`): the task view layout. Title; "people · default SP" as plain text with the shared pickers; badges for frequency (popover: every day, weekdays, chosen days, N times a week), time, category and Aktif / Durduruldu; description. The same form converts a task ("Tekrarlayana çevir").
 

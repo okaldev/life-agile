@@ -505,4 +505,8 @@ export const MIGRATIONS: Migration[] = [
            i.date, i.end_date, i.start_time, i.end_time, i.status, i.sp, i.created_at, i.updated_at
     FROM habit_logs l JOIN calendar_items i ON i.id = l.item_id;
   `,
+  // 24: monthly recurring rules (day_of_month 1..31; NULL = not monthly).
+  `
+  ALTER TABLE recurring_rules ADD COLUMN day_of_month INTEGER;
+  `,
 ];

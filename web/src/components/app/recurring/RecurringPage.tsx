@@ -21,11 +21,12 @@ type Draft = RuleDraft;
 
 const FREQ_LABEL: Record<RecurringFreq, string> = { daily: "Her gün", weekdays: "Hafta içi", weekly: "Seçili günler" };
 
-export function describeRule(r: Pick<RecurringRule, "freq" | "weekdaysMask" | "startTime" | "endTime" | "timesPerWeek">): string {
+export function describeRule(r: Pick<RecurringRule, "freq" | "weekdaysMask" | "startTime" | "endTime" | "timesPerWeek" | "dayOfMonth">): string {
   if (r.timesPerWeek) return `Haftada ${r.timesPerWeek} kez · gün serbest`;
+  const time = r.startTime ? ` · ${r.startTime}${r.endTime ? `–${r.endTime}` : ""}` : "";
+  if (r.dayOfMonth) return `Her ayın ${r.dayOfMonth}. günü${time}`;
   const days =
     r.freq === "weekly" ? WEEKDAY_SHORT.filter((_, i) => r.weekdaysMask & (1 << i)).join(", ") || "gün yok" : FREQ_LABEL[r.freq];
-  const time = r.startTime ? ` · ${r.startTime}${r.endTime ? `–${r.endTime}` : ""}` : "";
   return days + time;
 }
 
@@ -47,7 +48,8 @@ export function RuleForm({
   const [d, setD] = useState<Draft>(draft);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
   const flex = !!d.timesPerWeek;
-  const valid = d.title.trim() && d.assigneeIds.length > 0 && (flex || d.freq !== "weekly" || d.weekdaysMask > 0);
+  const monthly = !!d.dayOfMonth;
+  const valid = d.title.trim() && d.assigneeIds.length > 0 && (flex || monthly || d.freq !== "weekly" || d.weekdaysMask > 0);
 
   const save = async (e: { preventDefault(): void }) => {
     e.preventDefault();
@@ -61,6 +63,7 @@ export function RuleForm({
       startTime: flex ? null : d.startTime,
       endTime: !flex && d.startTime ? d.endTime : null,
       timesPerWeek: d.timesPerWeek,
+      dayOfMonth: d.dayOfMonth,
       defaultSp: d.defaultSp,
       active: d.active,
       assigneeIds: d.assigneeIds,
@@ -83,9 +86,11 @@ export function RuleForm({
   );
   const freqText = flex
     ? `Haftada ${d.timesPerWeek} kez`
-    : d.freq === "weekly"
-      ? WEEKDAY_SHORT.filter((_, i) => d.weekdaysMask & (1 << i)).join(", ") || "Gün seçin"
-      : FREQ_LABEL[d.freq];
+    : monthly
+      ? `Her ayın ${d.dayOfMonth}. günü`
+      : d.freq === "weekly"
+        ? WEEKDAY_SHORT.filter((_, i) => d.weekdaysMask & (1 << i)).join(", ") || "Gün seçin"
+        : FREQ_LABEL[d.freq];
   const choice = (active: boolean) =>
     cn("rounded-md border px-2.5 py-1.5 text-sm", active ? "border-primary bg-primary text-primary-foreground" : "hover:bg-accent");
 
@@ -113,7 +118,7 @@ export function RuleForm({
           <PopoverValue
             look="pill"
             width="w-80"
-            className={cn(!flex && d.freq === "weekly" && d.weekdaysMask === 0 && "border-amber-500/60 text-amber-700 dark:text-amber-300")}
+            className={cn(!flex && !monthly && d.freq === "weekly" && d.weekdaysMask === 0 && "border-amber-500/60 text-amber-700 dark:text-amber-300")}
             display={
               <>
                 <Repeat className="size-3.5 text-muted-foreground" />
@@ -125,16 +130,23 @@ export function RuleForm({
               <div className="space-y-2.5">
                 <div className="flex flex-wrap gap-1.5">
                   {(Object.keys(FREQ_LABEL) as RecurringFreq[]).map((fr) => (
-                    <button key={fr} type="button" onClick={() => set({ freq: fr, timesPerWeek: null })} className={choice(!flex && d.freq === fr)}>
+                    <button key={fr} type="button" onClick={() => set({ freq: fr, timesPerWeek: null, dayOfMonth: null })} className={choice(!flex && !monthly && d.freq === fr)}>
                       {FREQ_LABEL[fr]}
                     </button>
                   ))}
                   <button
                     type="button"
-                    onClick={() => set({ freq: "weekly", weekdaysMask: 0, timesPerWeek: d.timesPerWeek ?? 2 })}
+                    onClick={() => set({ freq: "weekly", weekdaysMask: 0, dayOfMonth: null, timesPerWeek: d.timesPerWeek ?? 2 })}
                     className={choice(flex)}
                   >
                     Haftada N kez
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => set({ freq: "weekly", weekdaysMask: 0, timesPerWeek: null, dayOfMonth: d.dayOfMonth ?? 1 })}
+                    className={choice(monthly)}
+                  >
+                    Ayda bir
                   </button>
                 </div>
                 {flex && (
@@ -150,7 +162,24 @@ export function RuleForm({
                     <p className="text-xs text-muted-foreground">Her sprintte bu kadar günsüz görev oluşur. Günü takvime sürükleyerek siz seçersiniz.</p>
                   </div>
                 )}
-                {!flex && d.freq === "weekly" && (
+                {monthly && (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-7 gap-1">
+                      {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() => set({ dayOfMonth: day })}
+                          className={cn("rounded-md border py-1 text-xs tabular-nums", d.dayOfMonth === day ? "border-primary bg-primary text-primary-foreground" : "hover:bg-accent")}
+                        >
+                          {day}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-muted-foreground">Her ayın seçili gününde oluşur (kısa aylarda ayın son gününe denk gelir).</p>
+                  </div>
+                )}
+                {!flex && !monthly && d.freq === "weekly" && (
                   <div className="grid grid-cols-7 gap-1">
                     {WEEKDAY_SHORT.map((w, i) => (
                       <button
@@ -277,6 +306,7 @@ function DutiesTab() {
     active: true,
     assigneeIds: state.me ? [state.me.id] : [],
     timesPerWeek: null,
+    dayOfMonth: null,
   });
   const ask = useConfirm();
   const remove = async (r: RecurringRule) => {

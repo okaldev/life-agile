@@ -54,6 +54,9 @@ test("occurrence dates per frequency", () => {
     "2026-11-19",
     "2026-11-20",
   ]);
+  // Monthly rules: exact day, and clamping to the last day of shorter months (Feb 28).
+  assert.deepEqual(occurrenceDates({ freq: "weekly", weekdaysMask: 0, dayOfMonth: 18 }, w), ["2026-11-18"]);
+  assert.deepEqual(occurrenceDates({ freq: "weekly", weekdaysMask: 0, dayOfMonth: 31 }, "2026-02-23"), ["2026-02-28"]);
   assert.deepEqual(occurrenceDates({ freq: "weekly", weekdaysMask: 0b1000001 }, w), ["2026-11-16", "2026-11-22"]);
 });
 

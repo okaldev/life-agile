@@ -19,8 +19,24 @@ export function ruleHitsDay(rule: Pick<RecurringRule, "freq" | "weekdaysMask">, 
   return (rule.weekdaysMask & (1 << weekday)) !== 0;
 }
 
-export function occurrenceDates(rule: Pick<RecurringRule, "freq" | "weekdaysMask">, weekStart: string): string[] {
-  return weekDates(weekStart).filter((d) => ruleHitsDay(rule, weekdayIndex(d)));
+/** Number of days in a calendar month (month is 1..12). */
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/** True when a fixed rule (daily, weekdays, weekly, or monthly) hits the given YYYY-MM-DD date. */
+export function ruleHitsDate(rule: Pick<RecurringRule, "freq" | "weekdaysMask"> & { dayOfMonth?: number | null }, date: string): boolean {
+  if (rule.dayOfMonth) {
+    const y = Number(date.slice(0, 4));
+    const m = Number(date.slice(5, 7));
+    const d = Number(date.slice(8, 10));
+    return d === Math.min(rule.dayOfMonth, daysInMonth(y, m));
+  }
+  return ruleHitsDay(rule, weekdayIndex(date));
+}
+
+export function occurrenceDates(rule: Pick<RecurringRule, "freq" | "weekdaysMask"> & { dayOfMonth?: number | null }, weekStart: string): string[] {
+  return weekDates(weekStart).filter((d) => ruleHitsDate(rule, d));
 }
 
 /** SP of the latest occurrence of the rule outside the given sprint, else the rule default. */
@@ -115,7 +131,7 @@ export function syncFutureOccurrences(
         ? false
         : rule.timesPerWeek
           ? flex && Number(r.occurrence_date.split("#")[1]) <= rule.timesPerWeek
-          : !flex && ruleHitsDay(rule, weekdayIndex(r.occurrence_date));
+          : !flex && ruleHitsDate(rule, r.occurrence_date);
       if (!keep) {
         db.prepare("DELETE FROM tasks WHERE id = ?").run(r.id);
         removed.push(r.id);

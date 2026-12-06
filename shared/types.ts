@@ -314,6 +314,8 @@ export interface RecurringRule {
   weekdaysMask: number;
   /** "N times a week" without fixed days: N undated occurrences per sprint (freq is "weekly", mask 0). */
   timesPerWeek: number | null;
+  /** Monthly rule: day of the month (1..31; clamps to the last day of shorter months). */
+  dayOfMonth: number | null;
   startTime: string | null;
   endTime: string | null;
   defaultSp: number | null;

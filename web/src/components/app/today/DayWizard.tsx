@@ -321,9 +321,9 @@ function Place({ date, day }: { date: string; day: DayData }) {
   const untimed = day.items.filter((i) => !i.start).length;
 
   const setTime = (it: DayItem, startTime: string | null, endTime: string | null) => {
-    if (it.kind === "part") void api.patch(`/api/blocks/${it.block.id}`, { date, startTime, endTime });
+    if (it.kind === "part") void api.patch(`/api/blocks/${it.block.id}`, { date, endDate: null, startTime, endTime });
     else if (it.kind === "habit") day.moveHabit(it.log, { startTime, endTime });
-    else void api.patch(`/api/calendar-events/${it.event.id}`, { date, startTime, endTime });
+    else void api.patch(`/api/calendar-events/${it.event.id}`, { date, endDate: null, startTime, endTime });
   };
 
   return (

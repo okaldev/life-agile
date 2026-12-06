@@ -101,7 +101,11 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     if ("timesPerWeek" in b) {
       cols.times_per_week = v.int(b.timesPerWeek, "timesPerWeek", 1, 7);
       // "N times a week" has no days and no time.
-      if (cols.times_per_week) Object.assign(cols, { freq: "weekly", weekdays_mask: 0, start_time: null, end_time: null });
+      if (cols.times_per_week) Object.assign(cols, { freq: "weekly", weekdays_mask: 0, day_of_month: null, start_time: null, end_time: null });
+    }
+    if ("dayOfMonth" in b) {
+      cols.day_of_month = v.int(b.dayOfMonth, "dayOfMonth", 1, 31);
+      if (cols.day_of_month) Object.assign(cols, { freq: "weekly", weekdays_mask: 0, times_per_week: null });
     }
     return cols;
   };

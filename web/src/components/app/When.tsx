@@ -319,8 +319,14 @@ function TimeInputs({
         clearable={clearable}
         value={start}
         onChange={(t) => {
-          if (!t) onChange(null, null);
-          else onChange(t, start ? end : minutesToTime(Math.min(timeToMinutes(t) + 60, DAY - 1)));
+          if (!t) return onChange(null, null);
+          if (!start || !end) return onChange(t, minutesToTime(Math.min(timeToMinutes(t) + 60, DAY - 1)));
+          // If the new start moves at or past the old end, shift end by the previous duration.
+          if (t >= end) {
+            const dur = Math.max(STEP, timeToMinutes(end) - timeToMinutes(start));
+            return onChange(t, minutesToTime(Math.min(timeToMinutes(t) + dur, DAY - 1)));
+          }
+          onChange(t, end);
         }}
       />
       <span className="text-muted-foreground">–</span>

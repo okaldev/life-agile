@@ -142,9 +142,12 @@ function EpicBody({ epic, onClose }: { epic: EpicSummary; onClose: () => void })
   }, [state.tasks, epic.id, query]);
 
   // All tasks of the epic, closed sprints too (the store only holds open sprints and the backlog).
+  // Skip fetching when the epic was just deleted (SSE task.upsert arrives while closing).
+  const exists = state.epics.some((e) => e.id === epic.id);
   useEffect(() => {
+    if (!exists) return;
     void api.get<Task[]>(`/api/epics/${epic.id}/tasks`).then(setTasks).catch(() => setTasks([]));
-  }, [epic.id, v["task.upsert"], v["task.delete"]]);
+  }, [epic.id, exists, v["task.upsert"], v["task.delete"]]);
 
   const groups = useMemo(() => {
     const live = (tasks ?? []).map((t) => state.tasks[t.id] ?? t).filter((t) => t.epicId === epic.id);
@@ -158,8 +161,8 @@ function EpicBody({ epic, onClose }: { epic: EpicSummary; onClose: () => void })
   const remove = async () => {
     if (!(await ask({ title: `"${epic.title}" silinsin mi?`, description: "Görevler silinmez; sadece epikten çıkar.", destructive: true, confirmText: "Sil" })))
       return;
-    await api.del(`/api/epics/${epic.id}`);
     onClose();
+    await api.del(`/api/epics/${epic.id}`);
   };
 
   return (

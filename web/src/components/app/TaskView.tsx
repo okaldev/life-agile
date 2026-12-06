@@ -218,6 +218,7 @@ function toRuleDraft(t: Task): RuleDraft {
     active: true,
     assigneeIds: t.assigneeIds,
     timesPerWeek: null,
+    dayOfMonth: null,
   };
 }
 
