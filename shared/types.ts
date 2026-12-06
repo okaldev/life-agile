@@ -95,6 +95,8 @@ export interface BadHabit {
   createdDate: string;
   /** Default SP of a new log. */
   sp: number | null;
+  /** True when each log tracks a quantity/counter (e.g. cigarettes smoked, glasses of water). */
+  counter: boolean;
   /** People tracking this habit, each with their own target. */
   members: HabitMember[];
 }
@@ -112,6 +114,8 @@ export interface HabitLog {
   startTime: string | null;
   endTime: string | null;
   note: string;
+  /** Count/amount for counter habits (default 1). */
+  quantity: number;
   status: MarkStatus;
   /** Story points, counted for the person who did it. */
   sp: number | null;
@@ -412,9 +416,9 @@ export interface SprintReport {
   stats: SprintStats;
   burndown: Metrics["burndown"];
   /** Tasks not done (not recurring): they go back to the backlog at close. */
-  open: { count: number; sp: number; tasks: { id: number; title: string; sp: number | null }[] };
+  open: { count: number; sp: number; tasks: { id: number; title: string; sp: number | null; assigneeIds: number[] }[] };
   /** Parts, events and habit logs marked missed in the sprint dates. */
-  missed: { type: "part" | "event" | "habit"; title: string; date: string }[];
+  missed: { id: number; type: "part" | "event" | "habit"; title: string; date: string; userIds: number[] }[];
   /** Planned items of past days that nobody marked. */
   unmarked: number;
   /** Habit logs in the sprint dates (done only; a missed planned good habit counts in `missed`). */

@@ -495,4 +495,14 @@ export const MIGRATIONS: Migration[] = [
   `
   ALTER TABLE habit_members ADD COLUMN target_unit TEXT NOT NULL DEFAULT 'count' CHECK (target_unit IN ('count', 'minutes'));
   `,
+  // 23: counter-based habits (bad_habits.counter) and per-log quantity (habit_logs.quantity, default 1).
+  `
+  ALTER TABLE bad_habits ADD COLUMN counter INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE habit_logs ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1;
+  DROP VIEW v_habit_logs;
+  CREATE VIEW v_habit_logs AS
+    SELECT l.id, l.habit_id, l.user_id, l.note, l.quantity, l.created_by, l.item_id,
+           i.date, i.end_date, i.start_time, i.end_time, i.status, i.sp, i.created_at, i.updated_at
+    FROM habit_logs l JOIN calendar_items i ON i.id = l.item_id;
+  `,
 ];

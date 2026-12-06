@@ -250,6 +250,7 @@ export function mapHabit(r: Row, members: HabitMember[] = []): BadHabit {
     archived: !!r.archived_at,
     createdDate: localNow(new Date(r.created_at)).date,
     sp: r.sp ?? null,
+    counter: !!r.counter,
     members,
   };
 }
@@ -282,6 +283,7 @@ export function mapHabitLog(r: Row): HabitLog {
     startTime: r.start_time ?? null,
     endTime: r.end_time ?? null,
     note: r.note,
+    quantity: Math.max(1, Number(r.quantity ?? 1)),
     status: r.status ?? "done",
     sp: r.sp ?? null,
     updatedAt: r.updated_at,

@@ -1,7 +1,7 @@
 // Create / edit a habit log. A bad habit log is a fact; a good habit log can be planned, then done or missed.
 // See openwiki/habits.md.
 import type { BadHabit, HabitKind, HabitLog, MarkStatus } from "@shared/types.ts";
-import { CircleCheck, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { CircleCheck, Minus, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { PanelDescription as DialogDescription, PanelFooter as DialogFooter, PanelHeader as DialogHeader, PanelTitle as DialogTitle } from "../DetailPanel";
@@ -24,6 +24,7 @@ export interface HabitLogDraft {
   startTime?: string | null;
   endTime?: string | null;
   note?: string;
+  quantity?: number;
   status?: MarkStatus;
   sp?: number | null;
 }
@@ -122,6 +123,7 @@ export function HabitLogForm({ draft, onClose }: { draft: HabitLogDraft; onClose
     startTime: draft.startTime ?? null,
     endTime: draft.endTime ?? null,
     note: draft.note ?? "",
+    quantity: Math.max(1, draft.quantity ?? 1),
     status: draft.status ?? ("done" as MarkStatus),
     // undefined: not set here; a new log then takes the habit's default SP.
     sp: draft.sp as number | null | undefined,
@@ -137,7 +139,7 @@ export function HabitLogForm({ draft, onClose }: { draft: HabitLogDraft; onClose
     if (!d.habitId || !d.userId || busy) return;
     setBusy(true);
     try {
-      const body = { habitId: d.habitId, userId: d.userId, date: d.date, startTime: d.startTime, endTime: d.startTime ? d.endTime : null, note: d.note, ...(kind === "good" ? { status: d.status } : {}), ...(d.sp !== undefined ? { sp: d.sp } : {}) };
+      const body = { habitId: d.habitId, userId: d.userId, date: d.date, startTime: d.startTime, endTime: d.startTime ? d.endTime : null, note: d.note, quantity: d.quantity, ...(kind === "good" ? { status: d.status } : {}), ...(d.sp !== undefined ? { sp: d.sp } : {}) };
       if (editing) await api.patch<HabitLog>(`/api/habit-logs/${draft.id}`, body);
       else await api.post<HabitLog>("/api/habit-logs", body);
       onClose();
@@ -203,6 +205,29 @@ export function HabitLogForm({ draft, onClose }: { draft: HabitLogDraft; onClose
             onChange={(p) => set({ ...(p.date ? { date: p.date } : {}), ...("startTime" in p ? { startTime: p.startTime ?? null } : {}), ...("endTime" in p ? { endTime: p.endTime ?? null } : {}) })}
           />
           {kind === "good" && <MarkProp status={d.status} onChange={(status) => set({ status })} />}
+          {(state.habits.find((h) => h.id === d.habitId)?.counter || d.quantity > 1) && (
+            <div className="inline-flex h-7 items-center gap-1 rounded-full border px-1.5 text-xs">
+              <span className="px-1 text-muted-foreground">Adet</span>
+              <button
+                type="button"
+                disabled={d.quantity <= 1}
+                onClick={() => set({ quantity: Math.max(1, d.quantity - 1) })}
+                className="rounded p-0.5 hover:bg-accent disabled:opacity-40"
+                aria-label="Azalt"
+              >
+                <Minus className="size-3" />
+              </button>
+              <span className="min-w-4 text-center font-medium tabular-nums">{d.quantity}</span>
+              <button
+                type="button"
+                onClick={() => set({ quantity: Math.min(999, d.quantity + 1) })}
+                className="rounded p-0.5 hover:bg-accent"
+                aria-label="Artır"
+              >
+                <Plus className="size-3" />
+              </button>
+            </div>
+          )}
           <SpProp value={d.sp !== undefined ? d.sp : (state.habits.find((h) => h.id === d.habitId)?.sp ?? null)} onChange={(sp) => set({ sp })} />
         </div>
         <div className="space-y-1.5">

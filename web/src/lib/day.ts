@@ -59,11 +59,11 @@ export function useDayData(date: string) {
       const end = multi && date !== e.endDate ? "23:59" : e.endTime;
       out.push({ key: `e${e.id}`, kind: "event", start, end, status: e.status, event: e });
     }
-    // Good habits only: a bad habit log is a fact, not something to plan or mark.
+    // Both good and bad habit logs of the day (bad habits stay unmarked facts on the grid/list).
     for (const l of viewLogs) {
       const habit = habitsById.get(l.habitId);
-      if (habit?.kind !== "good" || l.date !== date) continue;
-      out.push({ key: `h${l.id}`, kind: "habit", start: l.startTime, end: l.endTime, status: l.status, log: l, habit });
+      if (!habit || l.date !== date) continue;
+      out.push({ key: `h${l.id}`, kind: "habit", start: l.startTime, end: l.endTime, status: habit.kind === "good" ? l.status : "planned", log: l, habit });
     }
     return out.sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "") || a.key.localeCompare(b.key));
   }, [tasks, events, viewLogs, habitsById, date, state.view]);
@@ -113,8 +113,8 @@ export function useDayData(date: string) {
     setLogs((list) => [...list.filter((l) => l.id !== log.id), log]);
     return log;
   };
-  /** Adds a done log (a good habit done, or a bad habit that happened), with an optional time. */
-  const logHabit = async (h: BadHabit, times?: { startTime: string | null; endTime: string | null }) => {
+  /** Adds a done log (a good habit done, or a bad habit that happened), with an optional time and quantity. */
+  const logHabit = async (h: BadHabit, times?: { startTime: string | null; endTime: string | null; quantity?: number }) => {
     const log = await api.post<HabitLog>("/api/habit-logs", { habitId: h.id, date, ...(times ?? {}) });
     setLogs((list) => [...list.filter((l) => l.id !== log.id), log]);
     return log;

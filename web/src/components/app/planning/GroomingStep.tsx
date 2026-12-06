@@ -1,14 +1,19 @@
-import type { Task } from "@shared/types.ts";
-import { ArrowLeft, ArrowRight, Plus, Repeat } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import type { CalendarEvent, Task } from "@shared/types.ts";
+import { ArrowLeft, ArrowRight, CalendarPlus, Plus, Repeat } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { api } from "@/lib/api";
+import { fmt } from "@/lib/dates";
 import { hoverProps, markStyle, PartnerTag, usePartnerMark } from "@/lib/hover";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { SortToggle, useSortMode } from "../backlog/BacklogPage";
 import { BacklogList, TaskRow, type RowWrap } from "../backlog/BacklogList";
+import { timeLabel } from "../calendar/CalendarDialogs";
+import { kindMeta } from "../calendar/eventMeta";
 import { EmptyState, OwnerChip, OwnerStrip, sumSp, fmtSp } from "../common";
+import { usePanel } from "../DetailPanel";
 import { useTaskDialog } from "../TaskDialog";
 import { goStep } from "./PlanningPage";
 
@@ -101,9 +106,15 @@ function useDragBetween(onDrop: (taskId: number, target: "backlog" | "sprint") =
 export function GroomingStep() {
   const { state, patchTask } = useStore();
   const { openNew } = useTaskDialog();
+  const detail = usePanel();
   const planned = state.plannedSprint!;
   const [mode, setMode] = useSortMode();
   const [pane, setPane] = useState<"backlog" | "sprint">("sprint");
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const v = state.versions;
+  useEffect(() => {
+    void api.get<CalendarEvent[]>(`/api/calendar-events?from=${planned.startDate}&to=${planned.endDate}`).then(setEvents);
+  }, [planned.startDate, planned.endDate, v["calendarEvent.upsert"], v["calendarEvent.delete"], v["eventRules.changed"]]);
 
   const all = Object.values(state.tasks);
   const backlog = all.filter((t) => t.sprintId === null && !t.cancelledAt);
@@ -170,9 +181,18 @@ export function GroomingStep() {
           <div className="flex items-center gap-2">
             <h3 className="font-medium">Sprint {planned.number}</h3>
             <span className="text-xs text-muted-foreground">{fmtSp(sumSp(sprintTasks))} SP</span>
-            <Button size="sm" variant="outline" className="ml-auto" onClick={() => openNew({ sprintId: planned.id })}>
-              <Plus className="size-4" /> Görev
-            </Button>
+            <div className="ml-auto flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => detail.open({ kind: "event", draft: { date: planned.startDate } })}
+              >
+                <CalendarPlus className="size-4" /> Etkinlik
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => openNew({ sprintId: planned.id })}>
+                <Plus className="size-4" /> Görev
+              </Button>
+            </div>
           </div>
           {carried.length > 0 && (
             <Section title="Devreden" hint="geçen sprintten kalanlar">
@@ -186,6 +206,34 @@ export function GroomingStep() {
               <p className="text-sm text-muted-foreground">Backlogdan görev sürükleyin, okla seçin veya yeni görev ekleyin.</p>
             ) : (
               fresh.map((t) => <div key={t.id}>{drag.wrap(t, <TaskRow task={t} action={toBacklog(t)} />)}</div>)
+            )}
+          </Section>
+          <Section title="Etkinlikler ve müsaitlik" hint="müsait olmayan zamanları etkinlik olarak kapatın">
+            {events.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Bu hafta etkinlik yok.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {events.map((e) => {
+                  const meta = kindMeta(e.kind);
+                  const Icon = meta.icon;
+                  return (
+                    <button
+                      key={e.id}
+                      type="button"
+                      onClick={() => detail.open({ kind: "event", draft: { ...e } })}
+                      className="relative flex w-full items-center gap-2 rounded-lg border py-2 pr-3 pl-4 text-left text-sm hover:bg-accent/40"
+                    >
+                      <OwnerStrip ids={e.attendeeIds} />
+                      <Icon className="size-3.5 shrink-0" style={{ color: meta.color }} />
+                      <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {fmt(e.date, "EEE d")} · {e.endDate ? `${fmt(e.endDate, "EEE d")}` : timeLabel(e)}
+                      </span>
+                      <OwnerChip ids={e.attendeeIds} />
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </Section>
           {recurring.length > 0 && (

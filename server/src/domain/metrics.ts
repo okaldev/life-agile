@@ -50,36 +50,57 @@ export function burndown(
 export function sprintReport(db: DB, sprint: Sprint, userId: number | null = null, todayDate = today()): SprintReport {
   const u = userId ? Number(userId) : null;
   const { startDate: from, endDate: to } = sprint;
-  const open = db
+  const openRows = db
     .prepare(
       `SELECT id, title, points AS sp FROM tasks
        WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL${assignedTo("tasks.id", u)}
        ORDER BY id`,
     )
     .all(sprint.id) as { id: number; title: string; sp: number | null }[];
+  const taskAssignees = db.prepare("SELECT user_id FROM task_assignees WHERE task_id = ? ORDER BY user_id");
+  const eventAttendees = db.prepare("SELECT user_id FROM calendar_event_attendees WHERE event_id = ? ORDER BY user_id");
+  const open = openRows.map((t) => ({
+    ...t,
+    assigneeIds: (taskAssignees.all(t.id) as { user_id: number }[]).map((r) => r.user_id),
+  }));
   // Parts of the sprint's tasks, events and habit logs in the sprint dates, with the person filter.
   const items = (where: string) =>
-    db
-      .prepare(
-        `SELECT 'part' AS type, t.title, b.date FROM v_task_blocks b JOIN tasks t ON t.id = b.task_id
-           WHERE t.sprint_id = ? AND t.cancelled_at IS NULL AND ${where}${assignedTo("t.id", u)}
-         UNION ALL
-         SELECT 'event', e.title, e.date FROM v_calendar_events e
-           WHERE e.date >= ? AND e.date <= ? AND ${where.replaceAll("b.", "e.")}${
-             u ? ` AND EXISTS (SELECT 1 FROM calendar_event_attendees a WHERE a.event_id = e.id AND a.user_id = ${u})` : ""
-           }
-         UNION ALL
-         SELECT 'habit', h.name, l.date FROM v_habit_logs l JOIN bad_habits h ON h.id = l.habit_id
-           WHERE l.date >= ? AND l.date <= ? AND ${where.replaceAll("b.", "l.")}${u ? ` AND l.user_id = ${u}` : ""}
-         ORDER BY 3, 2`,
-      )
-      .all(sprint.id, from, to, from, to) as { type: "part" | "event" | "habit"; title: string; date: string }[];
+    (
+      db
+        .prepare(
+          `SELECT b.id AS id, t.id AS ref_id, 'part' AS type, t.title, b.date FROM v_task_blocks b JOIN tasks t ON t.id = b.task_id
+             WHERE t.sprint_id = ? AND t.cancelled_at IS NULL AND ${where}${assignedTo("t.id", u)}
+           UNION ALL
+           SELECT e.id AS id, e.id AS ref_id, 'event', e.title, e.date FROM v_calendar_events e
+             WHERE e.date >= ? AND e.date <= ? AND ${where.replaceAll("b.", "e.")}${
+               u ? ` AND EXISTS (SELECT 1 FROM calendar_event_attendees a WHERE a.event_id = e.id AND a.user_id = ${u})` : ""
+             }
+           UNION ALL
+           SELECT l.id AS id, l.user_id AS ref_id, 'habit', h.name, l.date FROM v_habit_logs l JOIN bad_habits h ON h.id = l.habit_id
+             WHERE l.date >= ? AND l.date <= ? AND ${where.replaceAll("b.", "l.")}${u ? ` AND l.user_id = ${u}` : ""}
+           ORDER BY 5, 4`,
+        )
+        .all(sprint.id, from, to, from, to) as { id: number; ref_id: number; type: "part" | "event" | "habit"; title: string; date: string }[]
+    ).map((r) => ({
+      id: r.id,
+      type: r.type,
+      title: r.title,
+      date: r.date,
+      userIds:
+        r.type === "part"
+          ? (taskAssignees.all(r.ref_id) as { user_id: number }[]).map((x) => x.user_id)
+          : r.type === "event"
+            ? (eventAttendees.all(r.ref_id) as { user_id: number }[]).map((x) => x.user_id)
+            : r.ref_id
+              ? [r.ref_id]
+              : [],
+    }));
   const missed = items("b.status = 'missed'");
   const unmarked = items(`b.status = 'planned' AND b.date < '${todayDate}'`).length;
   const habits = db
     .prepare(
       `SELECT h.id AS habitId, h.name, h.color, h.kind,
-         sum(CASE WHEN l.status = 'done' THEN 1 ELSE 0 END) AS done, sum(CASE WHEN l.status = 'missed' THEN 1 ELSE 0 END) AS missed
+         sum(CASE WHEN l.status = 'done' THEN l.quantity ELSE 0 END) AS done, sum(CASE WHEN l.status = 'missed' THEN 1 ELSE 0 END) AS missed
        FROM v_habit_logs l JOIN bad_habits h ON h.id = l.habit_id
        WHERE l.date >= ? AND l.date <= ?${u ? ` AND l.user_id = ${u}` : ""}
        GROUP BY h.id ORDER BY h.kind DESC, h.id`,
@@ -189,7 +210,7 @@ export function computeMetrics(db: DB, todayDate = today(), userId: number | nul
 /** Stats of active habits: for one person (only habits they track, using their goal) or all people combined. */
 export function activeHabitStats(db: DB, todayDate: string, userId: number | null): HabitStats[] {
   const logs = db.prepare(
-    `SELECT date, start_time, end_time FROM v_habit_logs WHERE habit_id = ? AND date <= ? AND status = 'done'${userId ? ` AND user_id = ${Number(userId)}` : ""}`,
+    `SELECT date, start_time, end_time, quantity FROM v_habit_logs WHERE habit_id = ? AND date <= ? AND status = 'done'${userId ? ` AND user_id = ${Number(userId)}` : ""}`,
   );
   return listHabits(db)
     .filter((h) => !h.archived && (userId == null || h.members.some((m) => m.userId === userId)))
@@ -197,9 +218,10 @@ export function activeHabitStats(db: DB, todayDate: string, userId: number | nul
       const member = userId != null ? h.members.find((m) => m.userId === userId) : undefined;
       return habitStats(
         h,
-        (logs.all(h.id, todayDate) as { date: string; start_time: string | null; end_time: string | null }[]).map((r) => ({
+        (logs.all(h.id, todayDate) as { date: string; start_time: string | null; end_time: string | null; quantity: number }[]).map((r) => ({
           date: r.date,
           minutes: logMinutes(r.start_time, r.end_time),
+          quantity: Math.max(1, Number(r.quantity ?? 1)),
         })),
         todayDate,
         member

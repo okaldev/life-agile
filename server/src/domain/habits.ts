@@ -5,10 +5,11 @@ import { addDays, daysBetween, weekStart, weekdayIndex } from "./time.ts";
 const WEEKS = 8;
 const WINDOW = 90;
 
-/** One log: its local date and its length in minutes (0 without start and end time). */
+/** One log: its local date, its length in minutes (0 without start and end time), and its quantity (default 1). */
 export interface HabitLogLite {
   date: string;
   minutes: number;
+  quantity?: number;
 }
 
 /** Per-person goal and start date when computing stats for one member. */
@@ -44,12 +45,14 @@ export function habitStats(
   const targetUnit: HabitTargetUnit = opts?.targetUnit ?? "count";
   const targetCount = opts?.targetCount ?? (habit.kind === "good" ? (targetUnit === "minutes" ? 60 : 1) : 0);
   const baseDate = opts?.joinedDate ?? habit.createdDate;
-  const items = logs.map((l) => (typeof l === "string" ? { date: l, minutes: 0 } : l)).filter((l) => l.date <= todayDate);
+  const items = logs
+    .map((l) => (typeof l === "string" ? { date: l, minutes: 0, quantity: 1 } : { ...l, quantity: Math.max(1, l.quantity ?? 1) }))
+    .filter((l) => l.date <= todayDate);
   const dates = items.map((l) => l.date).sort();
   const thisWeekStart = weekStart(todayDate);
   const lastWeekStart = addDays(thisWeekStart, -7);
   const lastWeekToDateEnd = addDays(lastWeekStart, weekdayIndex(todayDate));
-  const count = (from: string, to: string) => dates.filter((d) => d >= from && d <= to).length;
+  const count = (from: string, to: string) => items.filter((l) => l.date >= from && l.date <= to).reduce((s, l) => s + l.quantity, 0);
   const minutes = (from: string, to: string) => items.filter((l) => l.date >= from && l.date <= to).reduce((s, l) => s + l.minutes, 0);
 
   const weekly = Array.from({ length: WEEKS }, (_, i) => {
@@ -79,8 +82,8 @@ export function habitStats(
   const dayTotals = new Map<string, number>();
   const dayLogCounts = new Map<string, number>();
   for (const it of items) {
-    dayLogCounts.set(it.date, (dayLogCounts.get(it.date) ?? 0) + 1);
-    const val = targetUnit === "minutes" ? it.minutes : 1;
+    dayLogCounts.set(it.date, (dayLogCounts.get(it.date) ?? 0) + it.quantity);
+    const val = targetUnit === "minutes" ? it.minutes : it.quantity;
     dayTotals.set(it.date, (dayTotals.get(it.date) ?? 0) + val);
   }
   const loggedToday = (dayLogCounts.get(todayDate) ?? 0) > 0;
@@ -96,7 +99,7 @@ export function habitStats(
           : thisWeek
         : items
             .filter((it) => it.date.slice(0, 7) === curMonth)
-            .reduce((s, it) => s + (targetUnit === "minutes" ? it.minutes : 1), 0);
+            .reduce((s, it) => s + (targetUnit === "minutes" ? it.minutes : it.quantity), 0);
   const goal = Math.max(1, targetCount);
   const periodMet = habit.kind === "good" ? periodDone >= goal : periodDone <= targetCount;
 
@@ -119,7 +122,7 @@ export function habitStats(
     const weekTotals = new Map<string, number>();
     for (const it of items) {
       const ws = weekStart(it.date);
-      weekTotals.set(ws, (weekTotals.get(ws) ?? 0) + (targetUnit === "minutes" ? it.minutes : 1));
+      weekTotals.set(ws, (weekTotals.get(ws) ?? 0) + (targetUnit === "minutes" ? it.minutes : it.quantity));
     }
     const met = (ws: string) => (weekTotals.get(ws) ?? 0) >= goal;
     for (let ws = met(thisWeekStart) ? thisWeekStart : lastWeekStart; met(ws); ws = addDays(ws, -7)) streak++;
@@ -133,7 +136,7 @@ export function habitStats(
     const monthTotals = new Map<string, number>();
     for (const it of items) {
       const ym = it.date.slice(0, 7);
-      monthTotals.set(ym, (monthTotals.get(ym) ?? 0) + (targetUnit === "minutes" ? it.minutes : 1));
+      monthTotals.set(ym, (monthTotals.get(ym) ?? 0) + (targetUnit === "minutes" ? it.minutes : it.quantity));
     }
     const met = (ym: string) => (monthTotals.get(ym) ?? 0) >= goal;
     for (let ym = met(curMonth) ? curMonth : prevMonth(curMonth); met(ym); ym = prevMonth(ym)) streak++;

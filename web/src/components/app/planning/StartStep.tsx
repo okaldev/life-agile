@@ -6,6 +6,7 @@ import { fmt, shortDate } from "@/lib/dates";
 import { useHolidays } from "@/lib/holidays";
 import { useStore } from "@/lib/store";
 import { sumSp, UserAvatar, fmtSp } from "../common";
+import { GoalEditor } from "../SprintHeader";
 import { useAvailability, availableDays } from "./EstimationStep";
 
 export function StartStep() {
@@ -37,8 +38,8 @@ export function StartStep() {
           <p className="text-sm text-muted-foreground">
             {shortDate(planned.startDate)} – {shortDate(planned.endDate)} · {tasks.length} görev · {fmtSp(sumSp(tasks))} SP
           </p>
-          {planned.goal && <p className="mt-2 text-sm">🎯 {planned.goal}</p>}
         </div>
+        <GoalEditor sprint={planned} />
         <div className="divide-y rounded-md border">
           {state.users.map((u) => {
             const target = planned.members.find((m) => m.userId === u.id)?.targetSp ?? 0;

@@ -1,17 +1,18 @@
 // Epic detail (shown in the detail panel), progress bar and the epic form. See openwiki/epics.md.
 import type { Epic, EpicSummary, Task, TaskStatus } from "@shared/types.ts";
-import { Check, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, Link2, Pencil, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { STATUS_LABEL } from "@/lib/strings";
 import { cn } from "@/lib/utils";
-import { EmptyState, EpicMark, fmtSp } from "../common";
+import { CategoryDot, EmptyState, EpicMark, fmtSp, SpBadge } from "../common";
 import { useConfirm } from "../ConfirmDialog";
 import { compareTasks, TaskCard } from "../TaskCard";
 import { useTaskDialog } from "../TaskDialog";
@@ -122,12 +123,23 @@ export function EpicDetail({ id, onClose }: { id: number; onClose: () => void })
 }
 
 function EpicBody({ epic, onClose }: { epic: EpicSummary; onClose: () => void }) {
-  const { state } = useStore();
+  const { state, patchTask } = useStore();
   const { openTask, openNew } = useTaskDialog();
   const ask = useConfirm();
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [editing, setEditing] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const v = state.versions;
+
+  const attachable = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase("tr");
+    return Object.values(state.tasks)
+      .filter((t) => !t.cancelledAt && !t.recurringRuleId && t.epicId !== epic.id)
+      .filter((t) => !q || t.title.toLocaleLowerCase("tr").includes(q))
+      .sort((a, b) => (a.status === "done" ? 1 : 0) - (b.status === "done" ? 1 : 0) || b.id - a.id)
+      .slice(0, 40);
+  }, [state.tasks, epic.id, query]);
 
   // All tasks of the epic, closed sprints too (the store only holds open sprints and the backlog).
   useEffect(() => {
@@ -171,8 +183,48 @@ function EpicBody({ epic, onClose }: { epic: EpicSummary; onClose: () => void })
       <ProgressBar e={epic} />
       <div className="flex flex-wrap gap-2">
         <Button size="sm" onClick={() => openNew({ epicId: epic.id })}>
-          <Plus className="size-4" /> Görev ekle
+          <Plus className="size-4" /> Yeni görev
         </Button>
+        <Popover
+          open={attachOpen}
+          onOpenChange={(o) => {
+            setAttachOpen(o);
+            if (!o) setQuery("");
+          }}
+        >
+          <PopoverTrigger asChild>
+            <Button size="sm" variant="outline">
+              <Link2 className="size-4" /> Var olan görev ekle
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-80 space-y-2 p-2.5">
+            <div className="relative">
+              <Search className="absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
+              <Input
+                autoFocus
+                placeholder="Görev ara…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="h-8 pl-8 text-sm"
+              />
+            </div>
+            <div className="thin-scroll max-h-60 space-y-1 overflow-y-auto">
+              {attachable.length === 0 && <p className="p-2 text-xs text-muted-foreground">Uygun görev bulunamadı.</p>}
+              {attachable.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => void patchTask(t.id, { epicId: epic.id })}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
+                >
+                  <CategoryDot category={state.categories.find((c) => c.id === t.categoryId)} />
+                  <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                  <SpBadge sp={t.sp} />
+                </button>
+              ))}
+            </div>
+          </PopoverContent>
+        </Popover>
         {epic.status === "open" ? (
           <Button size="sm" variant="outline" onClick={() => setStatus("done")}>
             <Check className="size-4" /> Epiki tamamla

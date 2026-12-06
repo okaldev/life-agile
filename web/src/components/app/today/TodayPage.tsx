@@ -5,11 +5,13 @@ import type { BadHabit, Task } from "@shared/types.ts";
 import { CalendarClock, CalendarPlus, CircleCheck, Clock, Flag, GripVertical, List, Plus, Sun } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { fmt, longDate, shortDate } from "@/lib/dates";
 import { onDay, useDayData } from "@/lib/day";
 import { useStore } from "@/lib/store";
 import { PRIORITY_LABEL } from "@/lib/strings";
 import { cn } from "@/lib/utils";
+import { SlotPanel, type Slot } from "../calendar/CalendarDialogs";
 import { Assignees, CategoryDot, EmptyState, fmtSp, PageToolbar, SpBadge, ViewTabs } from "../common";
 import { usePanel } from "../DetailPanel";
 import { MotivationBanner } from "../MotivationBanner";
@@ -66,6 +68,7 @@ export default function TodayPage() {
   const panel = usePanel();
   const today = state.today;
   const [mode, setMode] = useMode();
+  const [slot, setSlot] = useState<Slot | null>(null);
   const day = useDayData(today);
   const { items, candidates, habitsToAdd } = day;
   const dnd = useDayDnd(today, day);
@@ -195,7 +198,16 @@ export default function TodayPage() {
                 <p className="text-xs text-muted-foreground">Sağdaki listeden "Bugüne al" ile görev ekleyin.</p>
               </EmptyState>
             ) : mode === "time" ? (
-              <TimeView items={items} date={today} open={open} mark={day.mark} gridRef={dnd.gridRef} fromRef={dnd.fromRef} drag={dnd.drag} />
+              <TimeView
+                items={items}
+                date={today}
+                open={open}
+                mark={day.mark}
+                gridRef={dnd.gridRef}
+                fromRef={dnd.fromRef}
+                drag={dnd.drag}
+                onSlot={(s) => setSlot({ date: today, ...s })}
+              />
             ) : (
               <div className="space-y-1.5">
                 {items.map((it) => (
@@ -235,6 +247,32 @@ export default function TodayPage() {
         </div>
         <DragCard drag={dnd.drag} />
       </DndContext>
+
+      <Dialog open={!!slot} onOpenChange={(o) => !o && setSlot(null)}>
+        <DialogContent className="thin-scroll max-h-[92dvh] gap-0 overflow-y-auto p-0 sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
+          {slot && (
+            <SlotPanel
+              slot={slot}
+              onClose={() => setSlot(null)}
+              onNewTask={() => {
+                const s = slot;
+                setSlot(null);
+                openNew({ date: s.date, startTime: s.startTime, endTime: s.endTime, sprintId: state.activeSprint?.id ?? null });
+              }}
+              onNewEvent={() => {
+                const s = slot;
+                setSlot(null);
+                panel.open({ kind: "event", draft: { ...s } });
+              }}
+              onNewHabit={(kind) => {
+                const s = slot;
+                setSlot(null);
+                panel.open({ kind: "habit", draft: { kind, date: s.date, startTime: s.startTime, endTime: s.endTime } });
+              }}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

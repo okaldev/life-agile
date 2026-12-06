@@ -79,7 +79,7 @@ export function lookOf(state: AppState, it: LookSource): Look {
     const good = it.habit.kind === "good";
     const color = good ? ITEM_COLORS.goodHabit : ITEM_COLORS.badHabit;
     return {
-      title: it.habit.name,
+      title: it.log.quantity > 1 ? `${it.habit.name} ×${it.log.quantity}` : it.habit.name,
       color,
       icon: good ? CircleCheck : TriangleAlert,
       iconColor: color,

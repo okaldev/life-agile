@@ -6,10 +6,11 @@ import { useEffect, useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api } from "@/lib/api";
 import { fmt, shortDate } from "@/lib/dates";
+import { hoverProps, markStyle, PartnerTag, usePartnerMark } from "@/lib/hover";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { durationLabel } from "@/lib/focus";
-import { fmtSp, UserAvatar } from "../common";
+import { Assignees, fmtSp, UserAvatar } from "../common";
 import { useTaskDialog } from "../TaskDialog";
 import { AXIS, Panel, SOURCE_COLOR, TOOLTIP } from "./parts";
 
@@ -31,9 +32,11 @@ export function useSprintReport(sprintId: number | undefined, userId: number | n
   return report;
 }
 
-function Box({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "good" | "warn" }) {
+function Box({ label, value, sub, tone, hoverKey }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "good" | "warn"; hoverKey: string }) {
+  const mark = usePartnerMark(hoverKey);
   return (
-    <div className="rounded-lg border p-3">
+    <div {...hoverProps(hoverKey)} className={cn("relative rounded-lg border p-3", mark && "ring-2")} style={markStyle(mark)}>
+      <PartnerTag mark={mark} />
       <p className="text-xs text-muted-foreground">{label}</p>
       <p className="text-xl font-semibold tabular-nums">{value}</p>
       {sub && <p className={cn("text-xs text-muted-foreground", tone === "good" && "text-emerald-600", tone === "warn" && "text-amber-600")}>{sub}</p>}
@@ -42,9 +45,11 @@ function Box({ label, value, sub, tone }: { label: string; value: React.ReactNod
 }
 
 /** Planned and done SP of one source as a bar with a filled part. */
-function SourceBar({ source, planned, done, max }: { source: SpSource; planned: number; done: number; max: number }) {
+function SourceBar({ source, planned, done, max, hoverKey }: { source: SpSource; planned: number; done: number; max: number; hoverKey: string }) {
+  const mark = usePartnerMark(hoverKey);
   return (
-    <div className="space-y-1">
+    <div {...hoverProps(hoverKey)} className={cn("relative space-y-1 rounded-md p-1 -m-1", mark && "ring-2")} style={markStyle(mark)}>
+      <PartnerTag mark={mark} />
       <div className="flex items-center gap-2 text-xs">
         <span className="size-2 rounded-full" style={{ background: SOURCE_FILL[source] }} />
         <span>{SOURCE_LABEL[source]}</span>
@@ -64,12 +69,24 @@ function SourceBar({ source, planned, done, max }: { source: SpSource; planned: 
   );
 }
 
+function HoverRow({ hoverKey, className, children }: { hoverKey: string; className?: string; children: React.ReactNode }) {
+  const mark = usePartnerMark(hoverKey);
+  return (
+    <li {...hoverProps(hoverKey)} className={cn("relative rounded", mark && "ring-2", className)} style={markStyle(mark)}>
+      <PartnerTag mark={mark} />
+      {children}
+    </li>
+  );
+}
+
 export function SprintReport({ report: r, className }: { report: Report; className?: string }) {
   const { state } = useStore();
   const { openTask } = useTaskDialog();
   const s = r.stats;
+  const sid = s.sprint.id;
   const max = Math.max(1, ...(["task", "event", "habit"] as SpSource[]).map((k) => s.bySource[k].planned));
   const burn = r.burndown.map((b) => ({ ...b, name: fmt(b.date, "EEE") }));
+  const burnMark = usePartnerMark(`report:${sid}:burndown`);
   return (
     <div className={cn("space-y-4", className)}>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -79,6 +96,7 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
           return (
             <Box
               key={p.userId}
+              hoverKey={`report:${sid}:user:${p.userId}`}
               label={u?.name ?? ""}
               value={
                 <>
@@ -92,6 +110,7 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
           );
         })}
         <Box
+          hoverKey={`report:${sid}:totalSp`}
           label="Toplam SP"
           value={
             <>
@@ -101,8 +120,9 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
           }
           sub={`${s.doneCount} / ${s.taskCount} görev tamam`}
         />
-        <Box label="Plan dışı iş" value={`${s.unplannedCount} iş`} sub={`${fmtSp(s.unplannedSp)} SP · ${fmtSp(s.unplannedDoneSp)} SP bitti`} />
+        <Box hoverKey={`report:${sid}:unplanned`} label="Plan dışı iş" value={`${s.unplannedCount} iş`} sub={`${fmtSp(s.unplannedSp)} SP · ${fmtSp(s.unplannedDoneSp)} SP bitti`} />
         <Box
+          hoverKey={`report:${sid}:open`}
           label="Açık kalan"
           value={`${r.open.count} iş`}
           sub={r.open.count ? `${fmtSp(r.open.sp)} SP backlog'a döner` : "Hepsi bitti"}
@@ -110,6 +130,7 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
         />
         {r.focus && (
           <Box
+            hoverKey={`report:${sid}:focus`}
             label="Odak süresi"
             value={durationLabel(
               r.focus.users.filter((f) => s.perUser.some((p) => p.userId === f.userId) || s.perUser.length === 0).reduce((sum, f) => sum + (f.workMs ?? 0), 0),
@@ -136,25 +157,28 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Panel title="Burndown" hint="Sprintte kalan görev SP'si ve ideal çizgi.">
-          <div className="h-48">
-            <ResponsiveContainer>
-              <LineChart data={burn} margin={{ left: -20, right: 8, top: 4 }}>
-                <CartesianGrid vertical={false} stroke="var(--border)" />
-                <XAxis dataKey="name" tick={AXIS} tickLine={false} axisLine={false} />
-                <YAxis tick={AXIS} tickLine={false} axisLine={false} allowDecimals={false} />
-                <Tooltip {...TOOLTIP} cursor={{ stroke: "var(--border)" }} />
-                <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
-                <Line dataKey="ideal" name="İdeal" stroke="var(--muted-foreground)" strokeWidth={2} strokeDasharray="4 4" dot={false} />
-                <Line dataKey="remaining" name="Kalan" stroke="var(--foreground)" strokeWidth={2} dot={{ r: 3 }} connectNulls={false} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </Panel>
+        <div {...hoverProps(`report:${sid}:burndown`)} className={cn("relative rounded-lg", burnMark && "ring-2")} style={markStyle(burnMark)}>
+          <PartnerTag mark={burnMark} />
+          <Panel title="Burndown" hint="Sprintte kalan görev SP'si ve ideal çizgi.">
+            <div className="h-48">
+              <ResponsiveContainer>
+                <LineChart data={burn} margin={{ left: -20, right: 8, top: 4 }}>
+                  <CartesianGrid vertical={false} stroke="var(--border)" />
+                  <XAxis dataKey="name" tick={AXIS} tickLine={false} axisLine={false} />
+                  <YAxis tick={AXIS} tickLine={false} axisLine={false} allowDecimals={false} />
+                  <Tooltip {...TOOLTIP} cursor={{ stroke: "var(--border)" }} />
+                  <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
+                  <Line dataKey="ideal" name="İdeal" stroke="var(--muted-foreground)" strokeWidth={2} strokeDasharray="4 4" dot={false} />
+                  <Line dataKey="remaining" name="Kalan" stroke="var(--foreground)" strokeWidth={2} dot={{ r: 3 }} connectNulls={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </Panel>
+        </div>
         <Panel title="SP dağılımı" hint="Planlanan ve tamamlanan SP: görevler, etkinlikler, alışkanlıklar.">
           <div className="space-y-3">
             {(["task", "event", "habit"] as SpSource[]).map((k) => (
-              <SourceBar key={k} source={k} planned={s.bySource[k].planned} done={s.bySource[k].done} max={max} />
+              <SourceBar key={k} hoverKey={`report:${sid}:source:${k}`} source={k} planned={s.bySource[k].planned} done={s.bySource[k].done} max={max} />
             ))}
           </div>
           {s.perUser.length > 1 && (
@@ -178,20 +202,21 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
           {r.open.tasks.length === 0 && <p className="text-sm text-muted-foreground">Açık iş yok.</p>}
           <ul className="space-y-1">
             {r.open.tasks.map((t) => (
-              <li key={t.id}>
+              <HoverRow key={t.id} hoverKey={`task:${t.id}`}>
                 <button className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent" onClick={() => openTask(t.id)}>
+                  <Assignees ids={t.assigneeIds} className="[&>*]:size-4 [&>*]:text-[8px]" />
                   <span className="min-w-0 flex-1 truncate">{t.title}</span>
                   <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{t.sp == null ? "puansız" : `${fmtSp(t.sp)} SP`}</span>
                 </button>
-              </li>
+              </HoverRow>
             ))}
           </ul>
         </Panel>
         <Panel title="Kaçanlar" hint="Yapılmadı işaretlenen parçalar, etkinlikler ve alışkanlıklar.">
           {r.missed.length === 0 && <p className="text-sm text-muted-foreground">Kaçan yok.</p>}
           <ul className="space-y-1 text-sm">
-            {r.missed.map((m, i) => (
-              <li key={i} className="flex items-center gap-2" title={ITEM_LABEL[m.type]}>
+            {r.missed.map((m) => (
+              <HoverRow key={`${m.type}:${m.id}`} hoverKey={`report:${sid}:missed:${m.type}:${m.id}`} className="flex items-center gap-2 px-1 py-0.5">
                 {m.type === "event" ? (
                   <CalendarClock className="size-3.5 shrink-0 text-muted-foreground" />
                 ) : m.type === "habit" ? (
@@ -199,9 +224,12 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
                 ) : (
                   <X className="size-3.5 shrink-0 text-red-500" />
                 )}
-                <span className="min-w-0 flex-1 truncate">{m.title}</span>
+                <Assignees ids={m.userIds} className="[&>*]:size-4 [&>*]:text-[8px]" />
+                <span className="min-w-0 flex-1 truncate" title={ITEM_LABEL[m.type]}>
+                  {m.title}
+                </span>
                 <span className="shrink-0 text-xs text-muted-foreground">{shortDate(m.date)}</span>
-              </li>
+              </HoverRow>
             ))}
           </ul>
           {r.unmarked > 0 && (
@@ -214,7 +242,7 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
           {r.habits.length === 0 && <p className="text-sm text-muted-foreground">Kayıt yok.</p>}
           <ul className="space-y-1 text-sm">
             {r.habits.map((h) => (
-              <li key={h.habitId} className="flex items-center gap-2">
+              <HoverRow key={h.habitId} hoverKey={`report:${sid}:habit:${h.habitId}`} className="flex items-center gap-2 px-1 py-0.5">
                 {h.kind === "good" ? (
                   <CircleCheck className="size-3.5 shrink-0" style={{ color: h.color }} />
                 ) : (
@@ -224,7 +252,7 @@ export function SprintReport({ report: r, className }: { report: Report; classNa
                 <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                   {h.kind === "good" ? `${h.done} kez yapıldı${h.missed ? ` · ${h.missed} kaçtı` : ""}` : `${h.done} kez`}
                 </span>
-              </li>
+              </HoverRow>
             ))}
           </ul>
         </Panel>

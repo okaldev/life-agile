@@ -1,7 +1,7 @@
 // Good or bad habits tab of the Tekrarlayanlar page: my tracked habits with personal goals,
 // other people's habits I can join, quick log, add, edit and archive. See openwiki/habits.md.
 import type { BadHabit, HabitKind, HabitMember, HabitPeriod, HabitStats, HabitTargetUnit } from "@shared/types.ts";
-import { Archive, ArchiveRestore, Check, Flame, Plus, Sparkles, Trophy, UserMinus, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, Check, Flame, Hash, Plus, Sparkles, Trophy, UserMinus, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -41,9 +41,21 @@ function HabitRow({
   const [busy, setBusy] = useState(false);
 
   const timedGoal = member.targetUnit === "minutes";
+  const counter = habit.counter;
 
-  /** Good count habit: one tap logs today. Bad or duration-goal habit: opens the form so time can be entered. */
+  /** Counter habit: +1 logs one more for today. Good count habit: one tap logs today. Bad or duration-goal: opens form. */
   const log = async () => {
+    if (counter) {
+      setBusy(true);
+      try {
+        await api.post("/api/habit-logs", { habitId: habit.id, date: state.today, quantity: 1 });
+        toast.success(`${habit.name}: +1 kaydedildi.`);
+        onLogged();
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (!good || timedGoal) return panel.open({ kind: "habit", draft: { habitId: habit.id, kind: habit.kind, date: state.today } });
     setBusy(true);
     try {
@@ -99,6 +111,20 @@ function HabitRow({
             onChange={(p, c, u) => void setTarget(p, c, u)}
           />
         )}
+        {!habit.archived && (
+          <button
+            type="button"
+            onClick={() => void api.patch(`/api/habits/${habit.id}`, { counter: !counter })}
+            title="Sayaçlı alışkanlık (adet sayar, örn. kaç adet sigara)"
+            aria-pressed={counter}
+            className={cn(
+              "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-xs",
+              counter ? "border-primary bg-primary/15 font-medium text-foreground" : "text-muted-foreground hover:bg-accent",
+            )}
+          >
+            <Hash className="size-3" /> Sayaç
+          </button>
+        )}
         {/* Default SP of a new log (the log form can change it). */}
         <span title="Yeni kayıtların varsayılan SP'si" className="shrink-0">
           <SpProp value={habit.sp} onChange={(sp) => void api.patch(`/api/habits/${habit.id}`, { sp })} />
@@ -106,14 +132,26 @@ function HabitRow({
         {!habit.archived && (
           <Button
             size="sm"
-            variant={good && !timedGoal && stats?.loggedToday ? "secondary" : "outline"}
+            variant={!counter && good && !timedGoal && stats?.loggedToday ? "secondary" : "outline"}
             className="h-8 shrink-0"
-            disabled={busy || (good && !timedGoal && stats?.loggedToday)}
-            title={good && !timedGoal && stats?.loggedToday ? "Bugün kaydedildi. Başka bir gün için takvimi kullan." : undefined}
+            disabled={busy || (!counter && good && !timedGoal && stats?.loggedToday)}
+            title={!counter && good && !timedGoal && stats?.loggedToday ? "Bugün kaydedildi. Başka bir gün için takvimi kullan." : undefined}
             onClick={() => void log()}
           >
-            {good && !timedGoal ? <Check className="size-4" /> : <Plus className="size-4" />}
-            {good && !timedGoal ? (stats?.loggedToday ? "Bugün yapıldı" : "Bugün yaptım") : "Kaydet"}
+            {counter ? (
+              <>
+                <Plus className="size-4" /> +1
+              </>
+            ) : good && !timedGoal ? (
+              <>
+                <Check className="size-4" />
+                {stats?.loggedToday ? "Bugün yapıldı" : "Bugün yaptım"}
+              </>
+            ) : (
+              <>
+                <Plus className="size-4" /> Kaydet
+              </>
+            )}
           </Button>
         )}
         {!habit.archived && (
@@ -258,11 +296,13 @@ export function HabitsTab({ kind }: { kind: HabitKind }) {
   const [targetPeriod, setTargetPeriod] = useState<HabitPeriod>("day");
   const [targetCount, setTargetCount] = useState(kind === "good" ? 1 : 0);
   const [targetUnit, setTargetUnit] = useState<HabitTargetUnit>("count");
+  const [counter, setCounter] = useState(false);
 
   useEffect(() => {
     setTargetPeriod("day");
     setTargetCount(kind === "good" ? 1 : 0);
     setTargetUnit("count");
+    setCounter(false);
     setColor(HABIT_COLORS[kind][0]);
   }, [kind]);
 
@@ -273,7 +313,7 @@ export function HabitsTab({ kind }: { kind: HabitKind }) {
   const add = async (e: { preventDefault(): void }) => {
     e.preventDefault();
     if (!name.trim()) return;
-    await api.post("/api/habits", { name, color, kind, targetPeriod, targetCount, targetUnit });
+    await api.post("/api/habits", { name, color, kind, targetPeriod, targetCount, targetUnit, counter });
     setName("");
   };
 
@@ -315,6 +355,18 @@ export function HabitsTab({ kind }: { kind: HabitKind }) {
       <form onSubmit={add} className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed p-3">
         <input type="color" value={color} onChange={(e) => setColor(e.target.value)} className="size-7 shrink-0 rounded border bg-transparent" aria-label="Renk" />
         <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={K.example} className="h-8 min-w-40 flex-1" />
+        <button
+          type="button"
+          onClick={() => setCounter(!counter)}
+          title="Sayaçlı alışkanlık (adet sayar)"
+          aria-pressed={counter}
+          className={cn(
+            "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-xs",
+            counter ? "border-primary bg-primary/15 font-medium text-foreground" : "text-muted-foreground hover:bg-accent",
+          )}
+        >
+          <Hash className="size-3" /> Sayaç
+        </button>
         <HabitTargetPicker
           kind={kind}
           period={targetPeriod}

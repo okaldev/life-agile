@@ -9,10 +9,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { addDays, longDate } from "@/lib/dates";
-import { itemTitle, useDayData, type DayData } from "@/lib/day";
+import { itemTitle, useDayData, type DayData, type DayItem } from "@/lib/day";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { CategoryDot, fmtSp, SpBadge } from "../common";
+import { TimeProp } from "../ItemFields";
 import { TimeRangeFields } from "../When";
 import { DragCard, Marks, TimeView, timeText, useDayDnd } from "./DayTimeline";
 
@@ -126,7 +127,15 @@ function PlanTasks({ date, day }: { date: string; day: DayData }) {
             <Check className="size-4 shrink-0 text-emerald-600" />
             {it.kind === "part" && <CategoryDot category={state.categories.find((c) => c.id === it.task.categoryId)} />}
             <span className="min-w-0 flex-1 truncate">{itemTitle(it)}</span>
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{timeText(it.start, it.end)}</span>
+            {it.kind === "part" && !it.block.endDate ? (
+              <TimeProp
+                startTime={it.start}
+                endTime={it.end}
+                onChange={(startTime, endTime) => void api.patch(`/api/blocks/${it.block.id}`, { date, startTime, endTime })}
+              />
+            ) : (
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{timeText(it.start, it.end)}</span>
+            )}
             {it.kind === "part" && <SpBadge sp={it.task.sp} />}
             {it.kind === "part" && it.status === "planned" && !it.block.endDate && (
               <Button
@@ -169,12 +178,12 @@ function PlanTasks({ date, day }: { date: string; day: DayData }) {
 function GoodHabits({ day, mode }: { day: DayData; mode: WizardMode }) {
   const { state } = useStore();
   const [open, setOpen] = useState<number | null>(null);
-  const mine = day.items.filter((i) => i.kind === "habit" && i.log.userId === state.me?.id);
+  const mine = day.items.filter((i) => i.kind === "habit" && i.habit.kind === "good" && i.log.userId === state.me?.id);
   return (
     <div className="space-y-5">
       <Section
         title={mode === "plan" ? "Planlı alışkanlıklar" : "Planladıkların"}
-        hint={mode === "plan" ? "Saatlerini sonraki adımda verebilirsin." : "Yaptın mı? ✓ yapıldı, ✕ yapılmadı."}
+        hint={mode === "plan" ? "Saatlerini buradan ya da sonraki adımda ayarlayabilirsin." : "Yaptın mı? ✓ yapıldı, ✕ yapılmadı."}
       >
         {mine.length === 0 && <p className="text-sm text-muted-foreground">Bu gün için alışkanlık yok.</p>}
         {mine.map(
@@ -183,7 +192,15 @@ function GoodHabits({ day, mode }: { day: DayData; mode: WizardMode }) {
               <div key={it.key} className={rowCls}>
                 <CircleCheck className="size-4 shrink-0" style={{ color: it.habit.color }} />
                 <span className={cn("min-w-0 flex-1 truncate", it.status === "missed" && "line-through")}>{it.habit.name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{timeText(it.start, it.end)}</span>
+                {mode === "plan" ? (
+                  <TimeProp
+                    startTime={it.start}
+                    endTime={it.end}
+                    onChange={(startTime, endTime) => day.moveHabit(it.log, { startTime, endTime })}
+                  />
+                ) : (
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{timeText(it.start, it.end)}</span>
+                )}
                 {mode === "reflect" ? (
                   <Marks status={it.status} onChange={(s) => day.mark(it, s)} />
                 ) : (
@@ -248,21 +265,32 @@ function BadHabits({ day }: { day: DayData }) {
       <p className="text-xs text-muted-foreground">Yaptın mı? Her sefer için bir kayıt ekle; saat isteğe bağlı. Hiç yapmadıysan geç.</p>
       {day.badHabits.map((h: BadHabit) => {
         const logs = day.myLogs.filter((l: HabitLog) => l.habitId === h.id);
+        const total = logs.reduce((s, l) => s + Math.max(1, l.quantity ?? 1), 0);
         return (
           <div key={h.id} className="rounded-lg border bg-card px-2.5 py-2">
             <div className="flex items-center gap-2 text-sm">
               <TriangleAlert className="size-4 shrink-0" style={{ color: h.color }} />
               <span className="min-w-0 flex-1 truncate font-medium">{h.name}</span>
-              <span className={cn("shrink-0 text-xs", logs.length ? "text-red-500" : "text-emerald-600")}>{logs.length ? `${logs.length} kez` : "temiz"}</span>
+              <span className={cn("shrink-0 text-xs", total ? "text-red-500" : "text-emerald-600")}>
+                {total ? (h.counter ? `${total} adet` : `${total} kez`) : "temiz"}
+              </span>
+              {h.counter && (
+                <Button type="button" size="sm" variant="outline" className="h-7 px-2" onClick={() => void day.logHabit(h, { startTime: null, endTime: null, quantity: 1 })}>
+                  <Plus className="size-3.5" /> +1
+                </Button>
+              )}
               {open !== h.id && (
                 <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => setOpen(h.id)}>
-                  <Plus className="size-3.5" /> Yaptım
+                  <Plus className="size-3.5" /> {h.counter ? "Saatli" : "Yaptım"}
                 </Button>
               )}
             </div>
             {logs.map((l) => (
               <div key={l.id} className="flex items-center gap-2 pt-1 pl-6 text-xs text-muted-foreground">
-                <span className="flex-1 tabular-nums">{timeText(l.startTime, l.endTime)}</span>
+                <span className="flex-1 tabular-nums">
+                  {timeText(l.startTime, l.endTime)}
+                  {l.quantity > 1 && ` · ×${l.quantity}`}
+                </span>
                 <Button type="button" size="icon" variant="ghost" className="size-6" aria-label="Sil" onClick={() => void day.deleteLog(l)}>
                   <Trash2 className="size-3.5" />
                 </Button>
@@ -285,17 +313,49 @@ function BadHabits({ day }: { day: DayData }) {
   );
 }
 
-/** Place step (plan): the hour grid of the day; drag the all-day items to their times. */
+/** Place step (plan): the hour grid of the day; drag items or click any item to set/edit its time. */
 function Place({ date, day }: { date: string; day: DayData }) {
   const dnd = useDayDnd(date, day);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const editing = editingKey ? day.items.find((i) => i.key === editingKey) ?? null : null;
   const untimed = day.items.filter((i) => !i.start).length;
+
+  const setTime = (it: DayItem, startTime: string | null, endTime: string | null) => {
+    if (it.kind === "part") void api.patch(`/api/blocks/${it.block.id}`, { date, startTime, endTime });
+    else if (it.kind === "habit") day.moveHabit(it.log, { startTime, endTime });
+    else void api.patch(`/api/calendar-events/${it.event.id}`, { date, startTime, endTime });
+  };
+
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        İşleri sürükleyip saatlerine bırak (telefonda basılı tut). {untimed > 0 ? `Saatsiz: ${untimed} iş. Saatsiz bırakmak da olur.` : "Hepsinin saati var."}
+        İşleri sürükleyip saatlerine bırak ya da bir işe dokunup saatini seç. {untimed > 0 ? `Saatsiz: ${untimed} iş.` : "Hepsinin saati var."}
       </p>
+      {editing && (
+        <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm font-medium">{itemTitle(editing)}</span>
+            <Button type="button" size="icon" variant="ghost" className="size-6" aria-label="Kapat" onClick={() => setEditingKey(null)}>
+              <X className="size-3.5" />
+            </Button>
+          </div>
+          <TimeRangeFields
+            startTime={editing.start}
+            endTime={editing.end}
+            onChange={(s, e) => setTime(editing, s, e)}
+          />
+        </div>
+      )}
       <DndContext sensors={dnd.sensors} onDragStart={dnd.onDragStart} onDragMove={dnd.onDragMove} onDragEnd={dnd.onDragEnd} onDragCancel={dnd.onDragCancel}>
-        <TimeView items={day.items} date={date} open={() => {}} mark={day.mark} gridRef={dnd.gridRef} fromRef={dnd.fromRef} drag={dnd.drag} />
+        <TimeView
+          items={day.items}
+          date={date}
+          open={(it) => setEditingKey(it.key === editingKey ? null : it.key)}
+          mark={day.mark}
+          gridRef={dnd.gridRef}
+          fromRef={dnd.fromRef}
+          drag={dnd.drag}
+        />
         <DragCard drag={dnd.drag} />
       </DndContext>
     </div>
@@ -307,14 +367,15 @@ function Summary({ day, mode }: { day: DayData; mode: WizardMode }) {
   const parts = day.items.filter((i) => i.kind === "part");
   const tasks = [...new Map(parts.map((i) => (i.kind === "part" ? [i.task.id, i.task] : [0, null]))).values()].filter((t): t is Task => !!t);
   const sp = tasks.reduce((s, t) => s + (t.sp ?? 0), 0);
-  const habits = day.items.filter((i) => i.kind === "habit");
+  const habits = day.items.filter((i) => i.kind === "habit" && i.habit.kind === "good");
+  const eventsCount = day.items.filter((i) => i.kind === "event").length;
   if (mode === "plan") {
     const timed = day.items.filter((i) => i.start).length;
     return (
       <div className="space-y-2 text-sm">
         <p className="text-base font-medium">Gün hazır. 👍</p>
         <p>
-          {tasks.length} görev · {fmtSp(sp)} SP · {habits.length} alışkanlık · {day.items.length - parts.length - habits.length} etkinlik
+          {tasks.length} görev · {fmtSp(sp)} SP · {habits.length} alışkanlık · {eventsCount} etkinlik
         </p>
         <p className="text-muted-foreground">
           {timed} işin saati var, {day.items.length - timed} saatsiz.
@@ -322,9 +383,10 @@ function Summary({ day, mode }: { day: DayData; mode: WizardMode }) {
       </div>
     );
   }
-  const done = day.items.filter((i) => i.status === "done").length;
-  const missed = day.items.filter((i) => i.status === "missed").length;
-  const open = day.items.length - done - missed;
+  const markable = day.items.filter((i) => !(i.kind === "habit" && i.habit.kind === "bad"));
+  const done = markable.filter((i) => i.status === "done").length;
+  const missed = markable.filter((i) => i.status === "missed").length;
+  const open = markable.length - done - missed;
   const doneTaskSp = tasks.filter((t) => parts.filter((i) => i.kind === "part" && i.task.id === t.id).every((i) => i.status === "done")).reduce((s, t) => s + (t.sp ?? 0), 0);
   const goodDone = habits.filter((i) => i.status === "done").length;
   const bad = day.myLogs.filter((l) => day.badHabits.some((h) => h.id === l.habitId));

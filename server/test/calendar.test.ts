@@ -252,8 +252,9 @@ test("sprint report: open tasks, missed and unmarked items, habits, person filte
 
   const r = await call("GET", `/api/sprints/${s1.id}/report`);
   assert.equal(r.status, 200);
-  assert.deepEqual(r.data.open, { count: 1, sp: 3, tasks: [{ id: open.data.id, title: "Açık", sp: 3 }] });
+  assert.deepEqual(r.data.open, { count: 1, sp: 3, tasks: [{ id: open.data.id, title: "Açık", sp: 3, assigneeIds: [2] }] });
   assert.deepEqual(r.data.missed.map((m: any) => m.type).sort(), ["event", "habit", "part"]);
+  assert.deepEqual(r.data.missed.find((m: any) => m.type === "event").userIds, [1]);
   assert.equal(r.data.unmarked, s1.startDate < today() ? 1 : 0);
   assert.deepEqual(r.data.habits.map((x: any) => [x.name, x.done, x.missed]), [["Spor", 1, 1]]);
   assert.equal(r.data.burndown.length, 7);

@@ -92,8 +92,8 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const joined = today();
     const id = tx(db, () => {
       const res = db
-        .prepare("INSERT INTO bad_habits (name, color, user_id, kind, sp) VALUES (?, ?, ?, ?, ?)")
-        .run(name, color, me, kind, v.points(b.sp, "sp"));
+        .prepare("INSERT INTO bad_habits (name, color, user_id, kind, sp, counter) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(name, color, me, kind, v.points(b.sp, "sp"), b.counter ? 1 : 0);
       const habitId = Number(res.lastInsertRowid);
       const ins = db.prepare(
         "INSERT OR IGNORE INTO habit_members (habit_id, user_id, target_period, target_count, target_unit, joined_date) VALUES (?, ?, ?, ?, ?, ?)",
@@ -119,6 +119,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     if ("color" in b) db.prepare("UPDATE bad_habits SET color = ? WHERE id = ?").run(v.str(b.color, "color", 20) || DEFAULT_COLOR[habitKind(row.kind)], id);
     if ("archived" in b) db.prepare("UPDATE bad_habits SET archived_at = ? WHERE id = ?").run(b.archived ? nowIso() : null, id);
     if ("sp" in b) db.prepare("UPDATE bad_habits SET sp = ? WHERE id = ?").run(v.points(b.sp, "sp"), id);
+    if ("counter" in b) db.prepare("UPDATE bad_habits SET counter = ? WHERE id = ?").run(b.counter ? 1 : 0, id);
     emitHabits(db, c);
     return c.json(getHabit(db, id));
   });
@@ -197,6 +198,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     if (!date) throw new HttpError(400, "date required");
     const { startTime, endTime } = times(b);
     const note = v.str(b.note ?? "", "note", 2000);
+    const quantity = b.quantity === undefined ? 1 : v.int(b.quantity, "quantity", 1, 999, false)!;
     const userId = logUser(db, c, b.userId);
     const status = logStatus(habit.kind, b.status);
     // A new log takes the habit's default SP unless the request sets one.
@@ -205,8 +207,8 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
       const itemId = insertItem(db, "habit", { date, startTime, endTime, status, sp });
       const newId = Number(
         db
-          .prepare("INSERT INTO habit_logs (item_id, habit_id, user_id, note, created_by) VALUES (?, ?, ?, ?, ?)")
-          .run(itemId, habitId, userId, note, c.get("user").id).lastInsertRowid,
+          .prepare("INSERT INTO habit_logs (item_id, habit_id, user_id, note, quantity, created_by) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(itemId, habitId, userId, note, quantity, c.get("user").id).lastInsertRowid,
       );
       const nowDay = today();
       const m = db
@@ -240,9 +242,10 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     }
     const { startTime, endTime } = times(b, prev);
     const note = "note" in b ? v.str(b.note ?? "", "note", 2000) : prev.note;
+    const quantity = "quantity" in b ? v.int(b.quantity, "quantity", 1, 999, false)! : prev.quantity;
     const userId = "userId" in b ? logUser(db, c, b.userId) : prev.userId;
     tx(db, () => {
-      db.prepare("UPDATE habit_logs SET habit_id = ?, user_id = ?, note = ? WHERE id = ?").run(habitId, userId, note, id);
+      db.prepare("UPDATE habit_logs SET habit_id = ?, user_id = ?, note = ?, quantity = ? WHERE id = ?").run(habitId, userId, note, quantity, id);
       updateItem(db, "habit", id, { date, startTime, endTime, status, sp: "sp" in b ? v.points(b.sp, "sp") : undefined });
     });
     const log = getHabitLog(db, id)!;

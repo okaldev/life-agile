@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { BadHabit } from "../../shared/types.ts";
 import { habitStats } from "../src/domain/habits.ts";
 
-const habit: BadHabit = { id: 1, name: "Sigara", color: "#ef4444", kind: "bad", archived: false, createdDate: "2026-09-01", sp: null, members: [] };
+const habit: BadHabit = { id: 1, name: "Sigara", color: "#ef4444", kind: "bad", archived: false, createdDate: "2026-09-01", sp: null, counter: false, members: [] };
 // 2026-12-02 is a Wednesday; its week starts on Monday 2026-11-30.
 const today = "2026-12-02";
 
@@ -168,4 +168,21 @@ test("duration-based habit targets (minutes/hours per period)", async () => {
   );
   assert.equal(b.periodDone, 150);
   assert.equal(b.periodMet, false);
+});
+
+test("counter habits sum log quantities across week, 30 days, and period", () => {
+  const cHabit: BadHabit = { ...habit, id: 6, name: "Sigara", kind: "bad", counter: true };
+  const s = habitStats(
+    cHabit,
+    [
+      { date: "2026-11-30", minutes: 0, quantity: 3 },
+      { date: "2026-12-02", minutes: 0, quantity: 5 },
+    ],
+    today,
+    { targetPeriod: "day", targetCount: 4, targetUnit: "count", joinedDate: "2026-11-01" },
+  );
+  assert.equal(s.thisWeek, 8);
+  assert.equal(s.last30, 8);
+  assert.equal(s.periodDone, 5);
+  assert.equal(s.periodMet, false);
 });

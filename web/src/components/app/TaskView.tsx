@@ -1,13 +1,13 @@
 // Read-first task view: values are shown as text; a click on a value opens a small editor (popover or inline).
 // Each value appears once. See openwiki/requirements.md (Task dialog).
 import type { Comment, MarkStatus, Task, TaskDetail, TaskStatus } from "@shared/types.ts";
-import { ArrowRightLeft, Ban, CalendarDays, Check, CheckCheck, Flag, MoreHorizontal, Plus, Repeat, Send, Trash2, Undo2, X, Zap } from "lucide-react";
+import { ArrowRightLeft, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, Flag, MoreHorizontal, Plus, Repeat, Send, Trash2, Undo2, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { PanelDescription as DialogDescription, PanelHeader as DialogHeader, PanelTitle as DialogTitle } from "./DetailPanel";
+import { PanelDescription as DialogDescription, PanelHeader as DialogHeader, PanelTitle as DialogTitle, usePanel } from "./DetailPanel";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -149,6 +149,20 @@ export function PopoverValue({
         {children(() => setOpen(false))}
       </PopoverContent>
     </Popover>
+  );
+}
+
+function OpenEpicButton({ epicId }: { epicId: number }) {
+  const detail = usePanel();
+  return (
+    <button
+      type="button"
+      onClick={() => detail.open({ kind: "epic", id: epicId })}
+      title="Epiki ve tüm görevlerini aç"
+      className="inline-flex h-7 items-center gap-1 rounded-full border px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+    >
+      Epike git <ArrowUpRight className="size-3.5" />
+    </button>
   );
 }
 
@@ -518,6 +532,7 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
         <div className="flex flex-wrap gap-1.5">
           {f.category("pill")}
           {f.epic("pill")}
+          {t.epicId && <OpenEpicButton epicId={t.epicId} />}
           {f.priority("pill")}
           {f.due("pill")}
           {f.calendar("pill")}

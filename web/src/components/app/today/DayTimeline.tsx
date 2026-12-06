@@ -13,7 +13,7 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import type { MarkStatus } from "@shared/types.ts";
-import { Check, CircleCheck, Clock, X } from "lucide-react";
+import { Check, CircleCheck, Clock, TriangleAlert, X } from "lucide-react";
 import { useEffect, useRef, useState, type HTMLAttributes, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api } from "@/lib/api";
@@ -95,7 +95,8 @@ export function dragIdOf(it: DayItem): string | null {
 export function ItemRow({ it, open, mark, draggable }: { it: DayItem; open: (it: DayItem) => void; mark: (it: DayItem, s: MarkStatus) => void; draggable: boolean }) {
   const { state } = useStore();
   const meta = it.kind === "event" ? kindMeta(it.event.kind) : null;
-  const Icon = it.kind === "habit" ? CircleCheck : meta?.icon;
+  const isBadHabit = it.kind === "habit" && it.habit.kind === "bad";
+  const Icon = it.kind === "habit" ? (isBadHabit ? TriangleAlert : CircleCheck) : meta?.icon;
   const iconColor = it.kind === "habit" ? it.habit.color : meta?.color;
   const parts = it.kind === "part" && it.task.blocks.length > 1 ? `${it.task.blocks.findIndex((b) => b.id === it.block.id) + 1}/${it.task.blocks.length}` : null;
   const id = dragIdOf(it);
@@ -120,7 +121,10 @@ export function ItemRow({ it, open, mark, draggable }: { it: DayItem; open: (it:
         <p className={cn("flex items-center gap-1.5 truncate text-sm", it.status === "missed" && "line-through")}>
           {Icon && <Icon className="size-3.5 shrink-0" style={{ color: iconColor }} />}
           {it.kind === "part" && <CategoryDot category={state.categories.find((c) => c.id === it.task.categoryId)} />}
-          <span className="truncate">{itemTitle(it)}</span>
+          <span className="truncate">
+            {itemTitle(it)}
+            {it.kind === "habit" && it.log.quantity > 1 && ` ×${it.log.quantity}`}
+          </span>
           {parts && <span className="shrink-0 text-xs text-muted-foreground">{parts}</span>}
         </p>
         {it.kind === "part" && it.block.endDate && (
@@ -135,7 +139,7 @@ export function ItemRow({ it, open, mark, draggable }: { it: DayItem; open: (it:
       ) : (
         <Assignees ids={it.kind === "part" ? it.task.assigneeIds : it.event.attendeeIds} className="hidden sm:flex" />
       )}
-      <Marks status={it.status} onChange={(s) => mark(it, s)} />
+      {!isBadHabit && <Marks status={it.status} onChange={(s) => mark(it, s)} />}
     </DragBox>
   );
 }
@@ -291,6 +295,7 @@ export function TimeView({
   gridRef,
   fromRef,
   drag,
+  onSlot,
 }: {
   items: DayItem[];
   date: string;
@@ -300,11 +305,15 @@ export function TimeView({
   gridRef: RefObject<HTMLDivElement | null>;
   fromRef: RefObject<number>;
   drag: DragInfo | null;
+  /** Optional: click or drag on an empty hour slot opens the slot chooser. */
+  onSlot?: (slot: { startTime: string; endTime: string }) => void;
 }) {
   const grid = useDroppable({ id: "grid" });
   const allDayZone = useDroppable({ id: "allday" });
   const { state } = useStore();
   const [now, setNow] = useState(nowMin);
+  const [creating, setCreating] = useState<{ from: number; to: number } | null>(null);
+  const slotAreaRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const t = setInterval(() => setNow(nowMin()), 60_000);
     return () => clearInterval(t);
@@ -361,7 +370,40 @@ export function TimeView({
             {drag && [1, 2, 3].map((q) => <span key={q} className="absolute left-12 right-1 border-t border-dashed border-border/40" style={{ top: (q * HOUR_PX) / 4 }} />)}
           </div>
         ))}
-        <div className="absolute inset-y-0 right-1 left-12">
+        <div
+          ref={slotAreaRef}
+          className="absolute inset-y-0 right-1 left-12"
+          onPointerDown={(e) => {
+            if (!onSlot || e.button !== 0 || e.target !== e.currentTarget) return;
+            const r = slotAreaRef.current!.getBoundingClientRect();
+            const raw = fromH * 60 + ((e.clientY - r.top) / HOUR_PX) * 60;
+            const snapped = Math.max(fromH * 60, Math.min(Math.round(raw / SNAP) * SNAP, end * 60 - SNAP));
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setCreating({ from: snapped, to: Math.min(snapped + 60, end * 60) });
+          }}
+          onPointerMove={(e) => {
+            if (!creating) return;
+            const r = slotAreaRef.current!.getBoundingClientRect();
+            const raw = fromH * 60 + ((e.clientY - r.top) / HOUR_PX) * 60;
+            const snapped = Math.max(creating.from + SNAP, Math.min(Math.round(raw / SNAP) * SNAP, end * 60));
+            if (snapped !== creating.to) setCreating({ ...creating, to: snapped });
+          }}
+          onPointerUp={() => {
+            if (!creating || !onSlot) return;
+            const { from, to } = creating;
+            setCreating(null);
+            onSlot({ startTime: minutesToTime(from), endTime: minutesToTime(Math.min(to, DAY_END)) });
+          }}
+          onPointerCancel={() => setCreating(null)}
+        >
+          {creating && (
+            <div
+              className="pointer-events-none absolute inset-x-0 z-10 rounded-md border-2 border-dashed border-primary/60 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary tabular-nums"
+              style={{ top: top(creating.from), height: Math.max(20, top(creating.to) - top(creating.from)) }}
+            >
+              {minutesToTime(creating.from)}–{minutesToTime(Math.min(creating.to, DAY_END))}
+            </div>
+          )}
           {bands.map(({ it, s, e }) => {
             const l = lookOf(state, it);
             return (
@@ -415,7 +457,7 @@ export function TimeView({
                   ))}
                 </span>
                 <PersonMarks people={l.people} strip={strip} photos={false} />
-                {marks && <Marks status={it.status} onChange={(st) => mark(it, st)} />}
+                {marks && !(it.kind === "habit" && it.habit.kind === "bad") && <Marks status={it.status} onChange={(st) => mark(it, st)} />}
               </DragBox>
             );
           })}

@@ -6,9 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
-import { weekDates } from "@/lib/dates";
 import { focusTask, useStore } from "@/lib/store";
-import { WEEKDAY_SHORT } from "@/lib/strings";
 import { cn } from "@/lib/utils";
 import { CategoryDot, SpPicker, UserAvatar, fmtSp, OwnerChip, OwnerStrip } from "../common";
 import { GoalEditor, SpProgress } from "../SprintHeader";
@@ -133,22 +131,16 @@ function RecurringRow({ ruleId, tasks }: { ruleId: number; tasks: Task[] }) {
 
 function CapacityPanel({ sprint }: { sprint: Sprint }) {
   const { state } = useStore();
-  const days = weekDates(sprint.startDate);
   const avail = useAvailability(sprint.startDate, sprint.endDate);
   const stats = useSprintStats();
   const busy = useBusyHours(sprint.startDate, sprint.endDate);
   const holidays = useHolidays(sprint.startDate, sprint.endDate);
   const team = pastSp(stats);
-  const cycle = (userId: number, date: string) => {
-    const cur = avail.find((a) => a.userId === userId && a.date === date)?.kind;
-    const next = cur === undefined ? "off" : cur === "off" ? "half" : null;
-    void api.put("/api/availability", { userId, date, kind: next });
-  };
   return (
     <section className="space-y-3 rounded-lg border p-3">
       <div>
-        <h3 className="font-medium">Müsaitlik ve hedef</h3>
-        <p className="text-xs text-muted-foreground">Güne dokun: izinli → yarım gün → müsait. Resmi tatiller izinli sayılır.</p>
+        <h3 className="font-medium">Kapasite ve hedef</h3>
+        <p className="text-xs text-muted-foreground">Öneri; etkinlik saatlerini ve resmi tatilleri dikkate alır. Müsait olmayan zamanları Grooming'de etkinlik olarak ekleyin.</p>
       </div>
       {team && (
         <p className="rounded-md bg-muted/60 px-3 py-2 text-xs">
@@ -210,27 +202,6 @@ function CapacityPanel({ sprint }: { sprint: Sprint }) {
                   Öneri: {suggestion} SP uygula
                 </button>
               )}
-            </div>
-            <div className="grid grid-cols-7 gap-1">
-              {days.map((d, i) => {
-                const kind = avail.find((a) => a.userId === u.id && a.date === d)?.kind;
-                const hol = holidays.get(d);
-                return (
-                  <button
-                    key={d}
-                    onClick={() => cycle(u.id, d)}
-                    title={hol?.map((h) => h.name).join(" · ")}
-                    className={cn(
-                      "rounded-md border py-1.5 text-xs",
-                      hol && !kind && "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-                      kind === "off" && "border-red-500/50 bg-red-500/10 text-red-600 line-through",
-                      kind === "half" && "border-amber-500/50 bg-amber-500/10 text-amber-600",
-                    )}
-                  >
-                    {WEEKDAY_SHORT[i]}
-                  </button>
-                );
-              })}
             </div>
           </div>
         );

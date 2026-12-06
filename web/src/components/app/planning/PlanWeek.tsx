@@ -12,14 +12,16 @@ import { cn } from "@/lib/utils";
 import { kindMeta } from "../calendar/eventMeta";
 import { timeLabel } from "../calendar/CalendarDialogs";
 import { OwnerStrip } from "../common";
+import { usePanel } from "../DetailPanel";
 import { useTaskDialog } from "../TaskDialog";
 import { useAvailability } from "./EstimationStep";
 
-type Entry = { key: string; time: string; title: string; sub: string; ids: number[]; color?: string; recurring?: boolean; taskId?: number };
+type Entry = { key: string; time: string; title: string; sub: string; ids: number[]; color?: string; recurring?: boolean; taskId?: number; event?: CalendarEvent };
 
 export function PlanWeek({ sprint }: { sprint: Sprint }) {
   const { state } = useStore();
   const { openTask } = useTaskDialog();
+  const detail = usePanel();
   const [open, setOpen] = useState(() => {
     try {
       return localStorage.getItem("la.planWeek") !== "0";
@@ -79,6 +81,7 @@ export function PlanWeek({ sprint }: { sprint: Sprint }) {
           sub,
           ids: e.attendeeIds,
           color: kindMeta(e.kind).color,
+          event: e,
         });
       }
     for (const list of m.values()) list.sort((a, b) => a.time.localeCompare(b.time));
@@ -129,8 +132,8 @@ export function PlanWeek({ sprint }: { sprint: Sprint }) {
                     <button
                       key={e.key}
                       type="button"
-                      disabled={!e.taskId}
-                      onClick={() => e.taskId && openTask(e.taskId)}
+                      disabled={!e.taskId && !e.event}
+                      onClick={() => (e.taskId ? openTask(e.taskId) : e.event && detail.open({ kind: "event", draft: { ...e.event } }))}
                       className="relative block w-full overflow-hidden rounded border bg-card py-0.5 pr-1 pl-2 text-left text-[11px] leading-tight enabled:hover:bg-accent"
                     >
                       <OwnerStrip ids={e.ids} />
