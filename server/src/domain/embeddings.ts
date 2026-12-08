@@ -9,10 +9,20 @@ export const EMBED_DIMS = 256;
 const BATCH = 90;
 const TIMEOUT_MS = 8000;
 const BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+const OPENROUTER_EMBED_URL = "https://openrouter.ai/api/v1/embeddings";
 
 export interface EmbedConfig {
-  geminiApiKey: string;
-  embedModel: string;
+  openrouterApiKey?: string;
+  openrouterEmbedModel?: string;
+  geminiApiKey?: string;
+  embedModel?: string;
+}
+
+/** Active embedding model id, or null when no remote AI key is configured. */
+export function activeEmbedModel(cfg: EmbedConfig): string | null {
+  if (cfg.openrouterApiKey) return cfg.openrouterEmbedModel || "nvidia/nemotron-3.5-embed-1b:free";
+  if (cfg.geminiApiKey) return cfg.embedModel || "gemini-embedding-2";
+  return null;
 }
 
 /** The text of a task that is embedded: title, then the start of the description. */
@@ -45,13 +55,36 @@ export const fromBlob = (b: Uint8Array) => new Float32Array(b.buffer.slice(b.byt
 
 /** Embeds texts with one batch request. Null on any error (the caller falls back). */
 export async function embedTexts(cfg: EmbedConfig, texts: string[]): Promise<Float32Array[] | null> {
-  if (!cfg.geminiApiKey || texts.length === 0) return texts.length ? null : [];
+  const activeModel = activeEmbedModel(cfg);
+  if (!activeModel || texts.length === 0) return texts.length ? null : [];
   if (!take("embed", texts.length)) return null; // over our minute or day limit: the caller falls back
-  const model = `models/${cfg.embedModel}`;
   try {
-    const res = await fetch(`${BASE}/${encodeURIComponent(cfg.embedModel)}:batchEmbedContents`, {
+    if (cfg.openrouterApiKey) {
+      const res = await fetch(OPENROUTER_EMBED_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${cfg.openrouterApiKey}`,
+          "http-referer": "https://github.com/okaldev/life-agile",
+          "x-title": "Life Agile",
+        },
+        body: JSON.stringify({ model: activeModel, input: texts, dimensions: EMBED_DIMS }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        if (res.status === 429) rateLimited("embed");
+        console.warn(`[embed] OpenRouter HTTP ${res.status}`);
+        return null;
+      }
+      const data = (await res.json()) as { data?: { index?: number; embedding?: number[] }[] };
+      const items = [...(data.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+      const out = items.map((e) => normalize(e.embedding ?? []));
+      return out.length === texts.length && out.every((v) => v.length > 0) ? out : null;
+    }
+    const model = `models/${activeModel}`;
+    const res = await fetch(`${BASE}/${encodeURIComponent(activeModel)}:batchEmbedContents`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": cfg.geminiApiKey },
+      headers: { "content-type": "application/json", "x-goog-api-key": cfg.geminiApiKey! },
       body: JSON.stringify({
         requests: texts.map((text) => ({
           model,
@@ -83,7 +116,8 @@ let syncing = false;
  * Returns the number of tasks embedded.
  */
 export async function syncEmbeddings(db: DB, cfg: EmbedConfig, max = 1000): Promise<number> {
-  if (!cfg.geminiApiKey || syncing) return 0;
+  const model = activeEmbedModel(cfg);
+  if (!model || syncing) return 0;
   syncing = true;
   try {
     const rows = db
@@ -94,7 +128,7 @@ export async function syncEmbeddings(db: DB, cfg: EmbedConfig, max = 1000): Prom
       .all() as { id: number; title: string; description: string | null; text_hash: string | null; model: string | null }[];
     const todo = rows
       .map((r) => ({ id: r.id, text: taskText(r.title, r.description ?? ""), r }))
-      .filter((x) => x.r.model !== cfg.embedModel || x.r.text_hash !== textHash(x.text))
+      .filter((x) => x.r.model !== model || x.r.text_hash !== textHash(x.text))
       .slice(0, max);
     const put = db.prepare(
       `INSERT INTO task_embeddings (task_id, model, text_hash, vector, updated_at) VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -112,7 +146,7 @@ export async function syncEmbeddings(db: DB, cfg: EmbedConfig, max = 1000): Prom
       chunk.forEach((x, j) => {
         // The task may be gone by now (cascade); ignore that row.
         try {
-          put.run(x.id, cfg.embedModel, textHash(x.text), toBlob(vecs[j]));
+          put.run(x.id, model, textHash(x.text), toBlob(vecs[j]));
           done++;
         } catch {}
       });
@@ -164,7 +198,7 @@ export function nearestTasks(db: DB, query: Float32Array, model: string, k = 5, 
 
 /** Embeds missing vectors now and then (every 2 minutes; first run shortly after start). */
 export function startEmbeddingSync(db: DB, cfg: EmbedConfig): () => void {
-  if (!cfg.geminiApiKey) return () => {};
+  if (!activeEmbedModel(cfg)) return () => {};
   const run = () => void syncEmbeddings(db, cfg).catch((e) => console.warn(`[embed] sync error: ${(e as Error).name}`));
   const first = setTimeout(run, 5_000);
   const timer = setInterval(run, 120_000);

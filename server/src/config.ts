@@ -26,6 +26,10 @@ export interface Config {
   vapidPublicKey: string;
   vapidPrivateKey: string;
   vapidSubject: string;
+  /** Optional OpenRouter key for task suggestions (openwiki/suggest.md). Takes priority over Gemini when set. */
+  openrouterApiKey: string;
+  openrouterModel: string;
+  openrouterEmbedModel: string;
   /** Optional Gemini key for task suggestions (openwiki/suggest.md). Empty: local suggestions only. */
   geminiApiKey: string;
   geminiModel: string;
@@ -84,6 +88,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     vapidPublicKey: env.VAPID_PUBLIC_KEY ?? "",
     vapidPrivateKey: env.VAPID_PRIVATE_KEY ?? "",
     vapidSubject: env.VAPID_SUBJECT || "mailto:admin@localhost",
+    openrouterApiKey: env.OPENROUTER_API_KEY ?? "",
+    openrouterModel: env.OPENROUTER_MODEL || "openrouter/free",
+    openrouterEmbedModel: env.OPENROUTER_EMBED_MODEL || "nvidia/nemotron-3.5-embed-1b:free",
     geminiApiKey: env.GEMINI_API_KEY ?? "",
     geminiModel: env.GEMINI_MODEL || "gemini-flash-lite-latest",
     embedModel: env.GEMINI_EMBED_MODEL || "gemini-embedding-2",

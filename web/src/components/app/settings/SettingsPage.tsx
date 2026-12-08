@@ -233,13 +233,13 @@ function CategoryIdeas() {
     try {
       setIdeas(await api.quietPost<CategoryIdea[]>("/api/categories/suggest", {}));
     } catch (e) {
-      setError(e instanceof ApiError && e.message.includes("GEMINI_API_KEY") ? "Bu özellik için sunucuda Gemini anahtarı gerekli." : "Öneri alınamadı. Biraz sonra tekrar deneyin.");
+      setError(e instanceof ApiError && e.message.includes("API_KEY") ? "Bu özellik için sunucuda OpenRouter veya Gemini anahtarı gerekli." : "Öneri alınamadı. Biraz sonra tekrar deneyin.");
     } finally {
       setBusy(false);
     }
   };
   const drop = (name: string) => setIdeas((list) => list?.filter((i) => i.name !== name) ?? null);
-  const [use, setUse] = useState<{ enabled: boolean; text: { used: number; limit: number }; embed: { used: number; limit: number } } | null>(null);
+  const [use, setUse] = useState<{ enabled: boolean; provider?: string | null; text: { used: number; limit: number }; embed: { used: number; limit: number } } | null>(null);
   useEffect(() => {
     void api.get<typeof use>("/api/suggest/usage").then(setUse).catch(() => {});
   }, [ideas]);
@@ -260,8 +260,8 @@ function CategoryIdeas() {
         <span className="text-xs text-muted-foreground">Görevlerinize bakar, eksik olabilecek kategorileri önerir.</span>
       </div>
       {use?.enabled && (
-        <p className="text-xs text-muted-foreground" title="Google ücretsiz katman günlük sınırının altında kalır; sınıra gelince öneriler yerel yöntemle devam eder.">
-          Gemini bugün: öneri {use.text.used}/{use.text.limit} · benzerlik {use.embed.used}/{use.embed.limit}
+        <p className="text-xs text-muted-foreground" title="Ücretsiz katman günlük sınırının altında kalır; sınıra gelince öneriler yerel yöntemle devam eder.">
+          {use.provider === "openrouter" ? "OpenRouter" : "Gemini"} bugün: öneri {use.text.used}/{use.text.limit} · benzerlik {use.embed.used}/{use.embed.limit}
         </p>
       )}
       {error && <p className="text-xs text-muted-foreground">{error}</p>}

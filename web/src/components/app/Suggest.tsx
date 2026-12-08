@@ -12,7 +12,7 @@ export interface SuggestResult {
   newCategory: string | null;
   sp: number | null;
   /** history: copied from a near-identical past task. */
-  source: "local" | "gemini" | "history" | "none";
+  source: "local" | "gemini" | "openrouter" | "history" | "none";
   /** Titles of the most similar past tasks. */
   basedOn: string[];
 }

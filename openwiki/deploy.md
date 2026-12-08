@@ -25,6 +25,9 @@ All values are optional. Put them in `.env` (see `.env.example`). Docker Compose
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | `data/vapid.json` | Web Push keys. Created on the first start when empty |
 | `SOURCE_URL` | this repository | "Kaynak kodu" link in the app (AGPL-3.0) |
 | `HOLIDAYS` | `TR` | Public holidays on the calendars and in capacity: `TR` (Turkey) or `none` |
+| `OPENROUTER_API_KEY` | empty (off) | Optional: category/SP suggestions via OpenRouter free models (takes priority over Gemini) ([suggest.md](suggest.md)) |
+| `OPENROUTER_MODEL` | `openrouter/free` | OpenRouter chat model for suggestions |
+| `OPENROUTER_EMBED_MODEL` | `nvidia/nemotron-3.5-embed-1b:free` | OpenRouter embedding model for similar-task search |
 | `GEMINI_API_KEY` | empty (off) | Optional: better category/SP suggestions in the new-task form. The task text goes to Google ([suggest.md](suggest.md)) |
 | `GEMINI_MODEL` | `gemini-flash-lite-latest` | Gemini model for suggestions |
 | `GEMINI_EMBED_MODEL` | `gemini-embedding-2` | Embedding model for the similar-task search |

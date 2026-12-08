@@ -65,6 +65,35 @@ test("suggest: Gemini request uses enums of existing categories and SP; answer m
   assert.equal(fromAnswer({ category: "YOK", newCategory: "SAĞLIK", sp: "1" }, cats, []).categoryId, 3); // "new" name that exists
 });
 
+test("suggest: OpenRouter request, JSON extraction, and embed model selection", async () => {
+  const { extractJson, fromAnswer, openrouterSuggestRequest } = await import("../src/domain/suggestGemini.ts");
+  const { activeEmbedModel } = await import("../src/domain/embeddings.ts");
+  const ex = [{ title: "Market alışverişi", categoryId: 1, sp: 1 }];
+  const req = openrouterSuggestRequest("openrouter/free", "Kredi kartı öde", "", cats, ex);
+  assert.equal(req.model, "openrouter/free");
+  assert.equal(req.response_format.type, "json_object");
+  assert.deepEqual(req.reasoning, { enabled: false });
+  assert.match(req.messages[0].content, /Ev, İş, Sağlık, Finans, YOK/);
+  assert.match(req.messages[1].content, /"Market alışverişi" → Ev, 1 SP/);
+
+  assert.deepEqual(extractJson('{"category":"Finans","sp":"0.5"}'), { category: "Finans", sp: "0.5" });
+  assert.deepEqual(extractJson('```json\n{"category":"Ev","sp":"1"}\n```'), { category: "Ev", sp: "1" });
+  assert.deepEqual(extractJson('Here is the result: {"category":"İş","sp":"2"} thanks'), { category: "İş", sp: "2" });
+  assert.equal(extractJson("not json"), null);
+
+  assert.deepEqual(fromAnswer({ category: "Finans", sp: 0.5 }, cats, ex, "openrouter"), {
+    categoryId: 4,
+    newCategory: null,
+    sp: 0.5,
+    source: "openrouter",
+    basedOn: ["Market alışverişi"],
+  });
+
+  assert.equal(activeEmbedModel({ openrouterApiKey: "k", geminiApiKey: "g" }), "nvidia/nemotron-3.5-embed-1b:free");
+  assert.equal(activeEmbedModel({ geminiApiKey: "g", embedModel: "gemini-embedding-2" }), "gemini-embedding-2");
+  assert.equal(activeEmbedModel({}), null);
+});
+
 test("embeddings: normalize, dot product and blob round trip", async () => {
   const { dot, fromBlob, normalize, taskText, toBlob } = await import("../src/domain/embeddings.ts");
   const a = normalize([3, 4]);

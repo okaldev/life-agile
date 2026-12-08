@@ -20,11 +20,11 @@ export interface CategoryRef {
 
 export interface Suggestion {
   categoryId: number | null;
-  /** A category that does not exist yet; the user may create it (Gemini only). */
+  /** A category that does not exist yet; the user may create it (AI only). */
   newCategory: string | null;
   sp: number | null;
-  /** history: copied from a near-identical past task (no Gemini call). */
-  source: "local" | "gemini" | "history" | "none";
+  /** history: copied from a near-identical past task (no AI call). */
+  source: "local" | "gemini" | "openrouter" | "history" | "none";
   /** Titles of the most similar past tasks the suggestion is based on (max 3). */
   basedOn: string[];
 }
