@@ -19,8 +19,8 @@ import {
   syncFutureEvents,
   updateEvent,
 } from "../domain/events.ts";
-import { generateOccurrences, ruleHitsDay } from "../domain/recurrence.ts";
-import { addDays, today, weekdayIndex } from "../domain/time.ts";
+import { generateOccurrences, ruleHitsDate } from "../domain/recurrence.ts";
+import { addDays, today } from "../domain/time.ts";
 import { body, emit, HttpError, idParam, logActivity, shortTitle, spanEnd, v, type C } from "./common.ts";
 
 const KINDS: EventKind[] = ["meet", "guest", "out", "busy", "other"];
@@ -234,33 +234,53 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     if (!task) throw new HttpError(404, "not found");
     if (task.recurringRuleId) throw new HttpError(409, "task is already recurring");
     const b = await body(c);
-    if (!FREQS.includes(b.freq)) throw new HttpError(400, "bad freq");
-    const mask = v.int(b.weekdaysMask ?? 0, "weekdaysMask", 0, 127, false)!;
-    if (b.freq === "weekly" && mask === 0) throw new HttpError(400, "weekdaysMask required");
-    const startTime = "startTime" in b ? v.time(b.startTime, "startTime") : task.startTime;
+    const timesPerWeek = "timesPerWeek" in b ? v.int(b.timesPerWeek, "timesPerWeek", 1, 7) : null;
+    const dayOfMonth = !timesPerWeek && "dayOfMonth" in b ? v.int(b.dayOfMonth, "dayOfMonth", 1, 31) : null;
+    let freq: RecurringFreq;
+    let mask: number;
+    if (timesPerWeek || dayOfMonth) {
+      freq = "weekly";
+      mask = 0;
+    } else {
+      if (!FREQS.includes(b.freq)) throw new HttpError(400, "bad freq");
+      freq = b.freq;
+      mask = v.int(b.weekdaysMask ?? 0, "weekdaysMask", 0, 127, false)!;
+      if (freq === "weekly" && mask === 0) throw new HttpError(400, "weekdaysMask required");
+    }
+    const title = "title" in b ? v.str(b.title, "title", 200) : task.title;
+    if (!title) throw new HttpError(400, "title required");
+    const description = "description" in b ? v.str(b.description ?? "", "description", 5000) : task.description;
+    const categoryId = "categoryId" in b ? v.int(b.categoryId, "categoryId", 1, 1e9) : task.categoryId;
+    const active = "active" in b ? (b.active ? 1 : 0) : 1;
+    const startTime = timesPerWeek ? null : "startTime" in b ? v.time(b.startTime, "startTime") : task.startTime;
     const endTime = startTime ? ("endTime" in b ? v.time(b.endTime, "endTime") : task.endTime) : null;
     const assignees = "assigneeIds" in b ? v.ids(b.assigneeIds, "assigneeIds") : task.assigneeIds;
+    if (!assignees.length) throw new HttpError(400, "assigneeIds required");
     const defaultSp = "defaultSp" in b ? v.points(b.defaultSp, "defaultSp") : task.sp;
-    const ruleLike = { freq: b.freq as RecurringFreq, weekdaysMask: mask };
+    const ruleLike = { freq, weekdaysMask: mask, dayOfMonth };
 
     const { ruleId, linked } = tx(db, () => {
       const res = db
         .prepare(
-          `INSERT INTO recurring_rules (title, description, category_id, freq, weekdays_mask, start_time, end_time, default_sp, created_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO recurring_rules (title, description, category_id, freq, weekdays_mask, times_per_week, day_of_month, start_time, end_time, default_sp, active, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(task.title, task.description, task.categoryId, b.freq, mask, startTime, endTime, defaultSp, c.get("user").id);
+        .run(title, description, categoryId, freq, mask, timesPerWeek, dayOfMonth, startTime, endTime, defaultSp, active, c.get("user").id);
       const ruleId = Number(res.lastInsertRowid);
       for (const u of assignees) db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(ruleId, u);
       // A dated task on a day the rule hits becomes that day's occurrence (one part only).
       const linked =
-        !!task.date && task.sprintId !== null && task.blocks.length <= 1 && ruleHitsDay(ruleLike, weekdayIndex(task.date));
+        !timesPerWeek &&
+        !!task.date &&
+        task.sprintId !== null &&
+        task.blocks.length <= 1 &&
+        ruleHitsDate(ruleLike, task.date);
       if (linked)
         db.prepare("UPDATE tasks SET recurring_rule_id = ?, occurrence_date = ? WHERE id = ?").run(ruleId, task.date, taskId);
       const from = today();
-      const active = getSprintByStatus(db, "active");
+      const activeSprint = getSprintByStatus(db, "active");
       const planned = getSprintByStatus(db, "planned");
-      if (active) generateOccurrences(db, active.id, from, ruleId);
+      if (activeSprint) generateOccurrences(db, activeSprint.id, from, ruleId);
       if (planned?.groomedAt) generateOccurrences(db, planned.id, from, ruleId);
       return { ruleId, linked };
     });

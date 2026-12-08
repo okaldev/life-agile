@@ -97,6 +97,49 @@ test("convert a task to recurring links it as an occurrence without duplicates",
   assert.equal((await call("POST", `/api/tasks/${t.data.id}/to-recurring`, { freq: "daily" })).status, 409);
 });
 
+test("task to recurring: monthly and timesPerWeek", async () => {
+  const { db, call } = setup();
+  const s = startPlanning(db, today());
+  finishPlanning(db);
+  const day = Number(s.endDate.slice(8, 10));
+  const t1 = await call("POST", "/api/tasks", {
+    title: "Kira öde",
+    sp: 1,
+    sprintId: s.id,
+    assigneeIds: [1],
+    date: s.endDate,
+  });
+  const r1 = await call("POST", `/api/tasks/${t1.data.id}/to-recurring`, {
+    freq: "weekly",
+    weekdaysMask: 0,
+    dayOfMonth: day,
+    timesPerWeek: null,
+  });
+  assert.equal(r1.status, 201);
+  assert.equal(r1.data.rule.dayOfMonth, day);
+  assert.equal(r1.data.rule.timesPerWeek, null);
+  assert.equal(r1.data.linked, true);
+
+  const t2 = await call("POST", "/api/tasks", {
+    title: "Spor yap",
+    sp: 2,
+    sprintId: s.id,
+    assigneeIds: [1],
+  });
+  const r2 = await call("POST", `/api/tasks/${t2.data.id}/to-recurring`, {
+    freq: "weekly",
+    weekdaysMask: 0,
+    timesPerWeek: 3,
+    dayOfMonth: null,
+    startTime: "09:00",
+  });
+  assert.equal(r2.status, 201);
+  assert.equal(r2.data.rule.timesPerWeek, 3);
+  assert.equal(r2.data.rule.dayOfMonth, null);
+  assert.equal(r2.data.rule.startTime, null);
+  assert.equal(r2.data.linked, false);
+});
+
 test("parts API: split, move, mark, compat 409", async () => {
   const { call } = setup();
   const t = await call("POST", "/api/tasks", { title: "Ödev", assigneeIds: [1], date: "2026-11-17", startTime: "10:00", endTime: "11:00" });

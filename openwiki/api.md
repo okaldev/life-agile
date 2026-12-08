@@ -124,7 +124,7 @@ All `/api/*` routes need a session cookie, except `/api/health`. Write calls (`P
 | PATCH/DELETE | `/api/event-rules/:id` | Edit or soft-delete a series (`sp` is the default of the occurrences); future planned occurrences follow |
 | GET | `/api/calendar?from=&to=` | Tasks that have parts in the range (also closed sprints) |
 | GET | `/api/busy?from=&to=` | `[{userId, hours}]` event hours per user (events without SP only) |
-| POST | `/api/tasks/:id/to-recurring` | `{freq, weekdaysMask?, startTime?, endTime?, assigneeIds?, defaultSp?}` → `{rule, linked}` |
+| POST | `/api/tasks/:id/to-recurring` | `{freq, weekdaysMask?, timesPerWeek?, dayOfMonth?, startTime?, endTime?, assigneeIds?, defaultSp?, title?, description?, categoryId?, active?}` → `{rule, linked}` |
 
 ## Metrics and push
 
