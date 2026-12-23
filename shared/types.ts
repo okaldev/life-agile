@@ -437,6 +437,8 @@ export interface GroupSummary {
   name: string;
   kind: GroupKind;
   isPersonal: boolean;
+  icon: string | null;
+  color: string | null;
   role: GroupRole;
   /** Legacy summary (Personal -> this workspace). Use incomingSync for multi-workspace rules. */
   sync: GroupSyncFlags;

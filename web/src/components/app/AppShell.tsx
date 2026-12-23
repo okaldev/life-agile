@@ -213,7 +213,7 @@ function PlanningBanner({ page }: { page: string }) {
 }
 
 export function AppShell({ page, children }: { page: string; children: ReactNode }) {
-  const { state, switchGroup } = useStore();
+  const { state } = useStore();
   const [dark, toggleTheme] = useTheme();
   const sprint = state.activeSprint;
   const title = PAGE_LABEL[page] ?? "";

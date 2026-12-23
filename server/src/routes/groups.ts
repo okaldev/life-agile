@@ -13,6 +13,7 @@ import {
   listUserGroups,
   previewGroupInvite,
   updateGroupSyncRule,
+  updateWorkspace,
   userPersonalGroupId,
 } from "../domain/groups.ts";
 import { body, HttpError, idParam, v } from "./common.ts";
@@ -42,6 +43,27 @@ export function groupRoutes(db: DB, cfg: Config): Hono<AppEnv> {
       return c.json({ group, groups: listUserGroups(db, c.get("user").id) }, 201);
     } catch (e: any) {
       if (e?.message === "MAX_GROUPS") throw new HttpError(409, "En fazla 5 çalışma alanın olabilir.");
+      throw e;
+    }
+  });
+
+  app.patch("/groups/:id", async (c) => {
+    const gid = idParam(c);
+    const uid = c.get("user").id;
+    const b = await body(c);
+    const patch: { name?: string; icon?: string | null; color?: string | null } = {};
+    if ("name" in b) {
+      const name = v.str(b.name, "name", 60);
+      if (!name) throw new HttpError(400, "name required");
+      patch.name = name;
+    }
+    if ("icon" in b) patch.icon = b.icon === null || b.icon === "" ? null : v.str(b.icon, "icon", 30);
+    if ("color" in b) patch.color = b.color === null || b.color === "" ? null : v.str(b.color, "color", 20);
+    try {
+      const group = updateWorkspace(db, gid, uid, patch);
+      return c.json({ group, groups: listUserGroups(db, uid) });
+    } catch (e: any) {
+      if (e?.message === "FORBIDDEN") throw new HttpError(403, "forbidden group");
       throw e;
     }
   });

@@ -102,7 +102,7 @@ export function listUserGroups(db: DB, userId: number): GroupSummary[] {
   ensureUserGroups(db, userId);
   const rows = db
     .prepare(
-      `SELECT g.id, g.name, g.kind, g.is_personal, m.role, m.sync_tasks, m.sync_habits, m.sync_recurring, m.sync_ordinary, m.sync_birthdays,
+      `SELECT g.id, g.name, g.kind, g.is_personal, g.icon, g.color, m.role, m.sync_tasks, m.sync_habits, m.sync_recurring, m.sync_ordinary, m.sync_birthdays,
               (SELECT count(*) FROM group_members gm WHERE gm.group_id = g.id) AS member_count
        FROM groups g JOIN group_members m ON m.group_id = g.id
        WHERE m.user_id = ?
@@ -143,6 +143,8 @@ export function listUserGroups(db: DB, userId: number): GroupSummary[] {
       name: r.name,
       kind: r.kind,
       isPersonal: !!r.is_personal,
+      icon: r.icon ?? null,
+      color: r.color ?? null,
       role: r.role as GroupRole,
       sync: legacyFromPersonal ?? {
         tasks: !!r.sync_tasks,
@@ -359,6 +361,36 @@ export function updateGroupSyncRule(
   });
 
   return listUserGroups(db, userId).find((g) => g.id === targetGroupId)!;
+}
+
+/** Updates workspace appearance (icon, color) and optionally name (for non-personal workspaces). */
+export function updateWorkspace(
+  db: DB,
+  groupId: number,
+  userId: number,
+  patch: { name?: string; icon?: string | null; color?: string | null },
+): GroupSummary {
+  if (!isGroupMember(db, groupId, userId)) throw new Error("FORBIDDEN");
+  const g = db.prepare("SELECT is_personal FROM groups WHERE id = ?").get(groupId) as { is_personal: number } | undefined;
+  if (!g) throw new Error("FORBIDDEN");
+  const cols: string[] = [];
+  const params: (string | number | null)[] = [];
+  if (patch.name !== undefined && g.is_personal === 0) {
+    cols.push("name = ?");
+    params.push(patch.name);
+  }
+  if (patch.icon !== undefined) {
+    cols.push("icon = ?");
+    params.push(patch.icon);
+  }
+  if (patch.color !== undefined) {
+    cols.push("color = ?");
+    params.push(patch.color);
+  }
+  if (cols.length > 0) {
+    db.prepare(`UPDATE groups SET ${cols.join(", ")} WHERE id = ?`).run(...params, groupId);
+  }
+  return listUserGroups(db, userId).find((x) => x.id === groupId)!;
 }
 
 /** Leaves a non-personal workspace. Deletes the workspace if no members remain. */

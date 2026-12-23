@@ -5,10 +5,13 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { api, setStoredGroupId } from "@/lib/api";
 import { useStore } from "@/lib/store";
+import { cn } from "@/lib/utils";
 import { useConfirm } from "../ConfirmDialog";
+import { WORKSPACE_COLORS, WORKSPACE_ICONS, WorkspaceIcon } from "../WorkspaceSwitcher";
 
 export const SYNC_LABELS: { key: keyof GroupSyncFlags; label: string; hint: string }[] = [
   { key: "tasks", label: "Görevler ve backlog", hint: "Kaynak alandaki görevlerin bu alanda da görünür." },
@@ -181,6 +184,79 @@ function WorkspaceCard({
   );
 }
 
+function AppearancePicker({ group, onReload }: { group: GroupSummary; onReload: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+
+  const save = async (patch: { icon?: string | null; color?: string | null }) => {
+    await api.patch(`/api/groups/${group.id}`, patch);
+    await onReload();
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="rounded-lg outline-none transition-opacity hover:opacity-85 focus:outline-none"
+          title="Simge ve renk düzenle"
+          aria-label={`${group.name} simge ve rengini düzenle`}
+        >
+          <WorkspaceIcon group={group} size="md" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-64 space-y-3 p-3" onCloseAutoFocus={(e) => e.preventDefault()}>
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium text-muted-foreground">Simge</p>
+          <div className="grid grid-cols-6 gap-1">
+            {WORKSPACE_ICONS.map(({ key, label, Icon }) => (
+              <button
+                key={key}
+                type="button"
+                title={label}
+                onClick={() => void save({ icon: group.icon === key ? null : key })}
+                className={cn(
+                  "flex size-8 items-center justify-center rounded-md border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+                  group.icon === key && "border-primary bg-primary/10 text-primary",
+                )}
+              >
+                <Icon className="size-4" />
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium text-muted-foreground">Renk</p>
+          <div className="flex flex-wrap gap-1.5">
+            {WORKSPACE_COLORS.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => void save({ color: group.color === hex ? null : hex })}
+                className={cn(
+                  "size-6 rounded-full transition-transform hover:scale-110",
+                  group.color === hex && "ring-2 ring-foreground ring-offset-2 ring-offset-background",
+                )}
+                style={{ backgroundColor: hex }}
+                aria-label={hex}
+              />
+            ))}
+          </div>
+        </div>
+        {(group.icon || group.color) && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 w-full text-xs text-muted-foreground"
+            onClick={() => void save({ icon: null, color: null })}
+          >
+            Varsayılana dön
+          </Button>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export function GroupSection() {
   const { state, reload, switchGroup } = useStore();
   const [newName, setNewName] = useState("");
@@ -212,11 +288,12 @@ export function GroupSection() {
           Çalışma alanların ({state.groups.length}/{MAX_WORKSPACES})
         </h3>
         <p className="text-xs text-muted-foreground">
-          Kişisel alanın tüm çalışma alanlarındaki işlerini toplar ve kapatılamaz.
+          Kişisel alanın tüm çalışma alanlarındaki işlerini toplar ve kapatılamaz. Simgeye tıklayarak renk ve ikon seçebilirsin.
         </p>
         <div className="space-y-1.5 pt-1">
           {state.groups.map((g) => (
-            <div key={g.id} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
+            <div key={g.id} className="flex items-center gap-2.5 rounded-md border px-3 py-2 text-sm">
+              <AppearancePicker group={g} onReload={reload} />
               <span className="font-medium">{g.name}</span>
               <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
                 {g.isPersonal ? "Merkez · Tümü" : `${g.memberCount} kişi`}

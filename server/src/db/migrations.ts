@@ -638,4 +638,9 @@ export const MIGRATIONS: Migration[] = [
   migration35,
   // 36: migrate existing is_work = 1 items into a dedicated "İş" workspace per user.
   migration36,
+  // 37: optional custom icon and color for workspaces.
+  `
+  ALTER TABLE groups ADD COLUMN icon TEXT;
+  ALTER TABLE groups ADD COLUMN color TEXT;
+  `,
 ];

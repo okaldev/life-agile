@@ -1,6 +1,24 @@
 // shadcn TeamSwitcher-style workspace selector for the sidebar (expanded and collapsed).
 import { MAX_WORKSPACES, type GroupSummary } from "@shared/types.ts";
-import { Check, ChevronsUpDown, Home, Plus, Settings2 } from "lucide-react";
+import {
+  BookOpen,
+  Briefcase,
+  Building2,
+  Check,
+  ChevronsUpDown,
+  Code2,
+  Dumbbell,
+  Folder,
+  Heart,
+  Home,
+  Plus,
+  Rocket,
+  Settings2,
+  Sparkles,
+  Star,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,6 +31,34 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
+export const WORKSPACE_ICONS: { key: string; label: string; Icon: LucideIcon }[] = [
+  { key: "home", label: "Ev", Icon: Home },
+  { key: "briefcase", label: "İş", Icon: Briefcase },
+  { key: "users", label: "Ekip", Icon: Users },
+  { key: "folder", label: "Klasör", Icon: Folder },
+  { key: "rocket", label: "Proje", Icon: Rocket },
+  { key: "heart", label: "Aile", Icon: Heart },
+  { key: "book", label: "Okul", Icon: BookOpen },
+  { key: "code", label: "Kod", Icon: Code2 },
+  { key: "star", label: "Yıldız", Icon: Star },
+  { key: "sparkles", label: "Fikir", Icon: Sparkles },
+  { key: "dumbbell", label: "Spor", Icon: Dumbbell },
+  { key: "building", label: "Şirket", Icon: Building2 },
+];
+
+export const WORKSPACE_COLORS: string[] = [
+  "#3b82f6",
+  "#10b981",
+  "#8b5cf6",
+  "#f59e0b",
+  "#ef4444",
+  "#ec4899",
+  "#06b6d4",
+  "#64748b",
+];
+
+const ICON_MAP = new Map(WORKSPACE_ICONS.map((x) => [x.key, x.Icon]));
+
 const BADGE_TONES = [
   "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/25",
   "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25",
@@ -20,20 +66,38 @@ const BADGE_TONES = [
   "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25",
 ];
 
-function WorkspaceIcon({ group, size = "md" }: { group: GroupSummary; size?: "sm" | "md" }) {
+export function WorkspaceIcon({ group, size = "md" }: { group: GroupSummary; size?: "sm" | "md" }) {
   const dim = size === "sm" ? "size-6 rounded-md text-[11px]" : "size-8 rounded-lg text-xs";
-  if (group.isPersonal) {
+  const iconCls = size === "sm" ? "size-3.5" : "size-4";
+  const CustomIcon = group.icon ? ICON_MAP.get(group.icon) : undefined;
+  const color = group.color;
+
+  if (color) {
+    const initial = group.name.trim().slice(0, 1).toLocaleUpperCase("tr-TR") || "W";
     return (
-      <span className={cn("flex shrink-0 items-center justify-center bg-primary text-primary-foreground", dim)}>
-        <Home className={size === "sm" ? "size-3.5" : "size-4"} />
+      <span
+        className={cn("flex shrink-0 items-center justify-center font-semibold text-white", dim)}
+        style={{ backgroundColor: color }}
+      >
+        {CustomIcon ? <CustomIcon className={iconCls} /> : group.isPersonal ? <Home className={iconCls} /> : initial}
       </span>
     );
   }
+
+  if (group.isPersonal) {
+    const Icon = CustomIcon ?? Home;
+    return (
+      <span className={cn("flex shrink-0 items-center justify-center bg-primary text-primary-foreground", dim)}>
+        <Icon className={iconCls} />
+      </span>
+    );
+  }
+
   const tone = BADGE_TONES[group.id % BADGE_TONES.length];
   const initial = group.name.trim().slice(0, 1).toLocaleUpperCase("tr-TR") || "W";
   return (
     <span className={cn("flex shrink-0 items-center justify-center border font-semibold", dim, tone)}>
-      {initial}
+      {CustomIcon ? <CustomIcon className={iconCls} /> : initial}
     </span>
   );
 }
@@ -55,7 +119,7 @@ export function WorkspaceSwitcher({ collapsed }: { collapsed: boolean }) {
       <button
         type="button"
         className={cn(
-          "flex items-center rounded-lg text-left transition-colors hover:bg-accent data-[state=open]:bg-accent",
+          "flex items-center rounded-lg text-left outline-none transition-colors hover:bg-accent focus:outline-none data-[state=open]:bg-accent",
           collapsed ? "size-10 justify-center" : "w-full gap-2.5 px-2 py-1.5",
         )}
         aria-label={`Çalışma alanı: ${active.name}`}
@@ -92,6 +156,7 @@ export function WorkspaceSwitcher({ collapsed }: { collapsed: boolean }) {
           align="start"
           side={collapsed ? "right" : "bottom"}
           sideOffset={6}
+          onCloseAutoFocus={(e) => e.preventDefault()}
         >
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
             Çalışma alanları ({state.groups.length}/{MAX_WORKSPACES})
