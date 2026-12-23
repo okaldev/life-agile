@@ -107,14 +107,25 @@ function subtitle(g: GroupSummary): string {
   return g.memberCount > 1 ? `${g.memberCount} kişi` : "1 kişi";
 }
 
-export function WorkspaceSwitcher({ collapsed }: { collapsed: boolean }) {
+export function WorkspaceSwitcher({ collapsed = false, mobile = false }: { collapsed?: boolean; mobile?: boolean }) {
   const { state, switchGroup } = useStore();
   if (state.groups.length === 0) return null;
 
   const active = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
   const canAdd = state.groups.length < MAX_WORKSPACES;
 
-  const trigger = (
+  const trigger = mobile ? (
+    <DropdownMenuTrigger asChild>
+      <button
+        type="button"
+        className="flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-1 outline-none transition-colors hover:bg-accent focus:outline-none data-[state=open]:bg-accent"
+        aria-label={`Çalışma alanı: ${active.name}`}
+      >
+        <WorkspaceIcon group={active} size="sm" />
+        <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
+      </button>
+    </DropdownMenuTrigger>
+  ) : (
     <DropdownMenuTrigger asChild>
       <button
         type="button"
@@ -139,9 +150,9 @@ export function WorkspaceSwitcher({ collapsed }: { collapsed: boolean }) {
   );
 
   return (
-    <div className="mb-3">
+    <div className={mobile ? "shrink-0" : "mb-3"}>
       <DropdownMenu>
-        {collapsed ? (
+        {collapsed && !mobile ? (
           <Tooltip>
             <TooltipTrigger asChild>{trigger}</TooltipTrigger>
             <TooltipContent side="right">
@@ -154,7 +165,7 @@ export function WorkspaceSwitcher({ collapsed }: { collapsed: boolean }) {
         <DropdownMenuContent
           className="w-60 rounded-lg"
           align="start"
-          side={collapsed ? "right" : "bottom"}
+          side={collapsed && !mobile ? "right" : "bottom"}
           sideOffset={6}
           onCloseAutoFocus={(e) => e.preventDefault()}
         >

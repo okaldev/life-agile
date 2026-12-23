@@ -378,6 +378,9 @@ export function AppShell({ page, children }: { page: string; children: ReactNode
         <header className="sticky top-0 z-30 border-b bg-background/90 backdrop-blur pt-[env(safe-area-inset-top)]">
           <PlanningBanner page={page} />
           <div className="flex h-12 items-center gap-2 px-3 sm:gap-3 sm:px-4">
+            <div className="md:hidden">
+              <WorkspaceSwitcher mobile />
+            </div>
             {group ? <GroupTabs group={group} page={page} /> : <h1 className="text-base font-semibold">{title}</h1>}
             {!state.connected && (
               <span className="flex items-center gap-1 text-xs text-amber-600" title="Canlı bağlantı yok">
