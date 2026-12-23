@@ -269,10 +269,19 @@ test("migration36 moves legacy is_work items into a dedicated İş workspace", a
   const fin = await call("POST", "/api/planning/finish", {}, s1, { "x-group-id": String(personalId) });
   const activeSprintId = fin.data.id;
 
-  const epic = await call("POST", "/api/epics", { title: "Müşteri Projesi" }, s1, { "x-group-id": String(personalId) });
-  const workTask = await call("POST", "/api/tasks", { title: "API Raporu", sprintId: activeSprintId, epicId: epic.data.id }, s1, {
+  const customCat = await call("POST", "/api/categories", { name: "Müşteri Özel", color: "#ec4899" }, s1, {
     "x-group-id": String(personalId),
   });
+  const customCatId = customCat.data.find((c: any) => c.name === "Müşteri Özel").id;
+
+  const epic = await call("POST", "/api/epics", { title: "Müşteri Projesi" }, s1, { "x-group-id": String(personalId) });
+  const workTask = await call(
+    "POST",
+    "/api/tasks",
+    { title: "API Raporu", sprintId: activeSprintId, epicId: epic.data.id, categoryId: customCatId },
+    s1,
+    { "x-group-id": String(personalId) },
+  );
   const normalTask = await call("POST", "/api/tasks", { title: "Market" }, s1, { "x-group-id": String(personalId) });
 
   // Simulate legacy is_work = 1 rows from v34.
@@ -285,12 +294,20 @@ test("migration36 moves legacy is_work items into a dedicated İş workspace", a
   const workWs = groups.find((g: any) => g.name === "İş" && !g.isPersonal);
   assert.ok(workWs, "İş workspace should be created");
 
-  const movedTask = db.prepare("SELECT group_id, sprint_id FROM tasks WHERE id = ?").get(workTask.data.id) as {
+  const movedTask = db.prepare("SELECT group_id, sprint_id, category_id FROM tasks WHERE id = ?").get(workTask.data.id) as {
     group_id: number;
     sprint_id: number;
+    category_id: number | null;
   };
   assert.equal(movedTask.group_id, workWs.id);
   assert.notEqual(movedTask.sprint_id, activeSprintId);
+  assert.ok(movedTask.category_id != null, "custom category should be preserved in İş workspace");
+  const movedCat = db.prepare("SELECT name, group_id FROM categories WHERE id = ?").get(movedTask.category_id) as {
+    name: string;
+    group_id: number;
+  };
+  assert.equal(movedCat.name, "Müşteri Özel");
+  assert.equal(movedCat.group_id, workWs.id);
 
   const stayedTask = db.prepare("SELECT group_id FROM tasks WHERE id = ?").get(normalTask.data.id) as { group_id: number };
   assert.equal(stayedTask.group_id, personalId);

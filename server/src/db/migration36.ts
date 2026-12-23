@@ -19,6 +19,9 @@ interface SprintRow {
   end_date: string;
   status: string;
   goal: string;
+  planning_step: string | null;
+  groomed_at: string | null;
+  scheduled_at: string | null;
   closed_at: string | null;
 }
 
@@ -107,9 +110,19 @@ export function migration36(db: DatabaseSync): void {
 
   const mapCategory = (oldCatId: number | null, targetGid: number): number | null => {
     if (oldCatId == null) return null;
-    const old = db.prepare("SELECT name FROM categories WHERE id = ?").get(oldCatId) as { name: string } | undefined;
+    const old = db.prepare("SELECT name, color FROM categories WHERE id = ?").get(oldCatId) as { name: string; color: string } | undefined;
     if (!old) return null;
-    return categoryMapByGroup.get(targetGid)?.get(old.name.toLowerCase()) ?? null;
+    const catMap = categoryMapByGroup.get(targetGid)!;
+    const key = old.name.toLowerCase();
+    const existingId = catMap.get(key);
+    if (existingId != null) return existingId;
+    const masterId = linkOrCreateMaster(db, "category", old.name);
+    const createdId = Number(
+      db.prepare("INSERT INTO categories (name, color, group_id, master_id) VALUES (?, ?, ?, ?)").run(old.name, old.color, targetGid, masterId)
+        .lastInsertRowid,
+    );
+    catMap.set(key, createdId);
+    return createdId;
   };
 
   // Move epics.
@@ -140,7 +153,7 @@ export function migration36(db: DatabaseSync): void {
         newSprintId = cached;
       } else {
         const src = db
-          .prepare("SELECT id, number, start_date, end_date, status, goal, closed_at FROM sprints WHERE id = ?")
+          .prepare("SELECT id, number, start_date, end_date, status, goal, planning_step, groomed_at, scheduled_at, closed_at FROM sprints WHERE id = ?")
           .get(t.sprint_id) as SprintRow | undefined;
         if (src) {
           const existingSprint = db
@@ -154,10 +167,21 @@ export function migration36(db: DatabaseSync): void {
             newSprintId = Number(
               db
                 .prepare(
-                  `INSERT INTO sprints (number, start_date, end_date, status, goal, closed_at, group_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                  `INSERT INTO sprints (number, start_date, end_date, status, goal, planning_step, groomed_at, scheduled_at, closed_at, group_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 )
-                .run(nextNum, src.start_date, src.end_date, src.status, src.goal, src.closed_at, gid).lastInsertRowid,
+                .run(
+                  nextNum,
+                  src.start_date,
+                  src.end_date,
+                  src.status,
+                  src.goal,
+                  src.planning_step,
+                  src.groomed_at,
+                  src.scheduled_at,
+                  src.closed_at,
+                  gid,
+                ).lastInsertRowid,
             );
             db.prepare("INSERT OR IGNORE INTO sprint_members (sprint_id, user_id, target_sp) VALUES (?, ?, 12)").run(newSprintId, uid);
           }
