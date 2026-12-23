@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { Assignees, CategoryDot, EmptyState, SpBadge } from "../common";
 import { useConfirm } from "../ConfirmDialog";
 import { RecurringBody } from "../HabitCards";
-import { PopoverValue, taskFields } from "../TaskView";
+import { PopoverValue, taskFields, WorkspacePill } from "../TaskView";
 import { HabitsTab } from "./HabitsTab";
 
 export type RuleDraft = Omit<RecurringRule, "id"> & { id?: number };
@@ -47,6 +47,7 @@ export function RuleForm({
 }) {
   const { state } = useStore();
   const [d, setD] = useState<Draft>(draft);
+  const [groupId, setGroupId] = useState<number | null>(state.activeGroupId ?? state.groups[0]?.id ?? null);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
   const flex = !!d.timesPerWeek;
   const monthly = !!d.dayOfMonth;
@@ -68,6 +69,7 @@ export function RuleForm({
       defaultSp: d.defaultSp,
       active: d.active,
       assigneeIds: d.assigneeIds,
+      ...(!d.id && !submit ? { groupId } : {}),
     };
     if (submit) await submit(body);
     else if (d.id) await api.patch(`/api/recurring/${d.id}`, body);
@@ -214,6 +216,7 @@ export function RuleForm({
             <span className={cn("size-2 rounded-full", d.active ? "bg-emerald-500" : "bg-amber-500")} />
             {d.active ? "Aktif" : "Durduruldu"}
           </button>
+          {!d.id && !submit && <WorkspacePill value={groupId} onSelect={(id) => setGroupId(id)} />}
         </div>
         <Textarea
           placeholder="Açıklama ekle…"

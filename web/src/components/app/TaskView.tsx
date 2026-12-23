@@ -79,6 +79,46 @@ function ValueButton({ children, className, disabled, look = "pill", ...rest }: 
 
 export const Muted = ({ children }: { children: ReactNode }) => <span className="text-muted-foreground">{children}</span>;
 
+/** Workspace badge pill: shows and optionally switches which workspace an item belongs to. */
+export function WorkspacePill({
+  value,
+  onSelect,
+  disabled,
+}: {
+  value: number | null | undefined;
+  onSelect?: (groupId: number) => void;
+  disabled?: boolean;
+}) {
+  const { state } = useStore();
+  if (state.groups.length <= 1) return null;
+  const selected = state.groups.find((g) => g.id === (value ?? state.activeGroupId)) ?? state.groups[0];
+  if (!selected) return null;
+  return (
+    <Choice
+      look="pill"
+      disabled={disabled || !onSelect}
+      value={selected.id}
+      options={state.groups.map((g) => ({
+        key: String(g.id),
+        value: g.id,
+        label: (
+          <>
+            <WorkspaceIcon group={g} size="xs" />
+            <span className="truncate">{g.name}</span>
+          </>
+        ),
+      }))}
+      onSelect={(groupId) => onSelect?.(groupId)}
+      display={
+        <>
+          <WorkspaceIcon group={selected} size="xs" />
+          <span className="truncate">{selected.name}</span>
+        </>
+      }
+    />
+  );
+}
+
 /** A value with a list of choices in a popover. */
 export function Choice<T>({
   display,
@@ -647,33 +687,7 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
           {f.priority("pill")}
           {f.due("pill")}
           {f.calendar("pill")}
-          {state.groups.length > 1 && (() => {
-            const wg = state.groups.find((g) => g.id === (t.groupId ?? state.activeGroupId));
-            if (!wg) return null;
-            return (
-              <Choice
-                look="pill"
-                value={wg.id}
-                options={state.groups.map((g) => ({
-                  key: String(g.id),
-                  value: g.id,
-                  label: (
-                    <>
-                      <WorkspaceIcon group={g} size="xs" />
-                      <span className="truncate">{g.name}</span>
-                    </>
-                  ),
-                }))}
-                onSelect={(groupId) => update({ groupId })}
-                display={
-                  <>
-                    <WorkspaceIcon group={wg} size="xs" />
-                    <span className="truncate">{wg.name}</span>
-                  </>
-                }
-              />
-            );
-          })()}
+          <WorkspacePill value={t.groupId} onSelect={(groupId) => update({ groupId })} />
         </div>
         <ViewSuggestion task={t} onApply={update} />
 

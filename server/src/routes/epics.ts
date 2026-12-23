@@ -5,6 +5,7 @@ import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { getEpic, getTask, listEpics, listTasks } from "../db/repo.ts";
+import { isGroupMember } from "../domain/groups.ts";
 import { body, emit, HttpError, idParam, logActivity, v } from "./common.ts";
 
 const DEFAULT_COLOR = "#6366f1";
@@ -50,9 +51,15 @@ export function epicRoutes(db: DB): Hono<AppEnv> {
     const description = v.str(b.description ?? "", "description", 5000);
     const color = v.str(b.color ?? DEFAULT_COLOR, "color", 20) || DEFAULT_COLOR;
     const rank = (db.prepare("SELECT coalesce(max(rank), 0) + 1 AS r FROM epics").get() as { r: number }).r;
+    let gid = c.get("groupId");
+    if (b.groupId != null) {
+      const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
+      if (!isGroupMember(db, requested, c.get("user").id)) throw new HttpError(403, "forbidden group");
+      gid = requested;
+    }
     const res = db
       .prepare("INSERT INTO epics (title, description, color, rank, created_by, group_id) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(title, description, color, rank, c.get("user").id, c.get("groupId"));
+      .run(title, description, color, rank, c.get("user").id, gid);
     const epic = getEpic(db, Number(res.lastInsertRowid))!;
     emit(c, "epic.upsert", epic);
     logActivity(db, c, "create", "epic", epic.id, `"${short(epic.title)}" epikini oluşturdu`);

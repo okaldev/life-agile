@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { MarkBanner } from "./CalendarDialogs";
 import { useConfirm } from "../ConfirmDialog";
 import { MarkProp, PeopleProp, SpProp, WhenProp } from "../ItemFields";
+import { WorkspacePill } from "../TaskView";
 
 export interface HabitLogDraft {
   id?: number;
@@ -70,8 +71,10 @@ function NewHabit({
   onCreated: (h: BadHabit) => void;
   onCancel?: () => void;
 }) {
+  const { state } = useStore();
   const [name, setName] = useState(initialName);
   const [color, setColor] = useState(HABIT_COLORS[kind][0]);
+  const [groupId, setGroupId] = useState<number | null>(state.activeGroupId ?? state.groups[0]?.id ?? null);
   const [masters, setMasters] = useState<{ id: number; name: string }[]>([]);
   useEffect(() => {
     let alive = true;
@@ -88,7 +91,7 @@ function NewHabit({
   }, [kind, name]);
   const create = async () => {
     if (!name.trim()) return;
-    onCreated(await api.post<BadHabit>("/api/habits", { name, color, kind }));
+    onCreated(await api.post<BadHabit>("/api/habits", { name, color, kind, groupId }));
   };
   return (
     <div className="space-y-2 rounded-lg border p-2.5">
@@ -122,7 +125,7 @@ function NewHabit({
           ))}
         </div>
       )}
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {HABIT_COLORS[kind].map((c) => (
           <button
             key={c}
@@ -133,6 +136,7 @@ function NewHabit({
             aria-label={c}
           />
         ))}
+        <WorkspacePill value={groupId} onSelect={(id) => setGroupId(id)} />
         <div className="ml-auto flex gap-1">
           {onCancel && (
             <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
@@ -426,6 +430,9 @@ export function HabitLogForm({ draft, onClose }: { draft: HabitLogDraft; onClose
             }}
           />
           {kind === "good" && <MarkProp status={d.status} onChange={(status) => (editing ? void quickMark(status) : set({ status }))} />}
+          {d.habitId != null && (
+            <WorkspacePill value={state.habits.find((h) => h.id === d.habitId)?.groupId} disabled />
+          )}
           {(state.habits.find((h) => h.id === d.habitId)?.counter || d.quantity > 1) && (
             <div className="inline-flex h-7 items-center gap-1 rounded-full border px-1.5 text-xs">
               <span className="px-1 text-muted-foreground">Adet</span>

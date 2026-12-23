@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { useConfirm } from "../ConfirmDialog";
 import { PanelDescription as DialogDescription, PanelFooter as DialogFooter, PanelHeader as DialogHeader, PanelTitle as DialogTitle } from "../DetailPanel";
 import { MarkProp, PeopleProp, WhenProp } from "../ItemFields";
+import { WorkspacePill } from "../TaskView";
 import { MarkBanner } from "./CalendarDialogs";
 
 export interface OrdinaryDraft {
@@ -39,6 +40,7 @@ export function OrdinaryForm({ draft, onClose }: { draft: OrdinaryDraft; onClose
     endTime: draft.endTime ?? null,
     attendeeIds: draft.attendeeIds ?? (state.me ? [state.me.id] : []),
     status: draft.status ?? ("done" as MarkStatus),
+    groupId: state.activeGroupId ?? state.groups[0]?.id ?? null,
   });
   const [addingPreset, setAddingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
@@ -84,6 +86,7 @@ export function OrdinaryForm({ draft, onClose }: { draft: OrdinaryDraft; onClose
         attendeeIds: d.attendeeIds,
         status: d.status,
         sp: null,
+        ...(!editing ? { groupId: d.groupId } : {}),
       };
       if (editing) await api.patch(`/api/calendar-events/${draft.id}`, body);
       else await api.post("/api/calendar-events", body);
@@ -200,6 +203,7 @@ export function OrdinaryForm({ draft, onClose }: { draft: OrdinaryDraft; onClose
           />
           <PeopleProp ids={d.attendeeIds} onChange={(attendeeIds) => set({ attendeeIds })} />
           <MarkProp status={d.status} onChange={(status) => (editing ? void quickMark(status) : set({ status }))} />
+          {!editing && <WorkspacePill value={d.groupId} onSelect={(groupId) => set({ groupId })} />}
         </div>
 
         <Textarea

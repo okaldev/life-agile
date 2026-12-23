@@ -19,7 +19,7 @@ import {
   mapAvailability,
 } from "../db/repo.ts";
 import { listOrdinaryPresets } from "../domain/events.ts";
-import { isPersonalGroup, listUserGroups, resolveTargetSync, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
+import { isGroupMember, isPersonalGroup, listUserGroups, resolveTargetSync, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster, searchMasters, type MasterKind } from "../domain/masters.ts";
 import { generateOccurrences, syncFutureOccurrences } from "../domain/recurrence.ts";
 import { timeZone, today } from "../domain/time.ts";
@@ -319,8 +319,14 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const b = await body(c);
     if (!("title" in b) || !("freq" in b)) throw new HttpError(400, "title and freq required");
     const cols = ruleCols(b);
+    let gid = c.get("groupId");
+    if (b.groupId != null) {
+      const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
+      if (!isGroupMember(db, requested, c.get("user").id)) throw new HttpError(403, "forbidden group");
+      gid = requested;
+    }
     cols.created_by = c.get("user").id;
-    cols.group_id = c.get("groupId");
+    cols.group_id = gid;
     cols.master_id = linkOrCreateMaster(db, "recurring", String(cols.title));
     const assignees = v.ids(b.assigneeIds ?? [c.get("user").id], "assigneeIds");
     if (!assignees.length) throw new HttpError(400, "assigneeIds required");

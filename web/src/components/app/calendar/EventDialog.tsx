@@ -15,7 +15,7 @@ import { EVENT_KINDS } from "./eventMeta";
 import { spLabel } from "../common";
 import { useConfirm } from "../ConfirmDialog";
 import { MarkProp, PeopleProp, SpProp, WhenProp } from "../ItemFields";
-import { Choice, Muted, PopoverValue } from "../TaskView";
+import { Choice, Muted, PopoverValue, WorkspacePill } from "../TaskView";
 
 export interface EventDraft {
   id?: number;
@@ -64,6 +64,7 @@ export function EventForm({ draft, onClose }: { draft: EventDraft; onClose: () =
     attendeeIds: draft.attendeeIds ?? (state.me ? [state.me.id] : []),
     status: draft.status ?? ("planned" as MarkStatus),
     sp: draft.sp ?? null,
+    groupId: state.activeGroupId ?? state.groups[0]?.id ?? null,
   });
   const [repeat, setRepeat] = useState<Repeat>("none");
   const [mask, setMask] = useState(0);
@@ -91,6 +92,7 @@ export function EventForm({ draft, onClose }: { draft: EventDraft; onClose: () =
         ...fields,
         date: d.date,
         endDate: repeat === "none" ? endDate : null,
+        groupId: d.groupId,
         ...(repeat !== "none" ? { repeat: { freq: repeat, weekdaysMask: mask } } : {}),
       });
     } else if (wholeSeries && draft.ruleId) {
@@ -185,6 +187,7 @@ export function EventForm({ draft, onClose }: { draft: EventDraft; onClose: () =
             dateDisabled={wholeSeries}
           />
           <SpProp value={d.sp} onChange={(sp) => set({ sp })} />
+          {!editing && <WorkspacePill value={d.groupId} onSelect={(groupId) => set({ groupId })} />}
           {d.sp === null && suggestedSp !== null && (
             <button
               type="button"

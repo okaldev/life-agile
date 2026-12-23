@@ -7,7 +7,7 @@ import { nowIso, tx } from "../db/db.ts";
 import { insertItem, updateItem } from "../db/items.ts";
 import { getHabit, getHabitLog, listHabits, mapHabitLog } from "../db/repo.ts";
 import { cleanSpan } from "../domain/blocks.ts";
-import { visibleGroupIdsFor } from "../domain/groups.ts";
+import { isGroupMember, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { motivationMessages } from "../domain/habits.ts";
 import { activeHabitStats } from "../domain/metrics.ts";
@@ -99,7 +99,12 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const me = c.get("user").id;
     const memberIds: number[] = Array.isArray(b.memberIds) && b.memberIds.length > 0 ? b.memberIds.map((x: unknown) => logUser(db, c, x)) : [me];
     const joined = today();
-    const gid = c.get("groupId");
+    let gid = c.get("groupId");
+    if (b.groupId != null) {
+      const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
+      if (!isGroupMember(db, requested, me)) throw new HttpError(403, "forbidden group");
+      gid = requested;
+    }
     const id = tx(db, () => {
       const masterId = linkOrCreateMaster(db, kind === "good" ? "habit_good" : "habit_bad", name);
       const existing = db

@@ -12,8 +12,7 @@ import { PanelProvider, PanelDescription as DialogDescription, PanelFooter as Di
 import { EpicDetail } from "./epics/EpicDetail";
 import { Textarea } from "@/components/ui/textarea";
 import { focusTask, useStore } from "@/lib/store";
-import { Choice, taskFields, TaskView } from "./TaskView";
-import { WorkspaceIcon } from "./WorkspaceSwitcher";
+import { Choice, taskFields, TaskView, WorkspacePill } from "./TaskView";
 
 export type TaskDraft = Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; endDate?: string | null };
 
@@ -166,29 +165,10 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
               </>
             }
           />
-          {state.groups.length > 1 && selectedGroup && (
-            <Choice
-              look="pill"
-              value={selectedGroup.id}
-              options={state.groups.map((g) => ({
-                key: String(g.id),
-                value: g.id,
-                label: (
-                  <>
-                    <WorkspaceIcon group={g} size="xs" />
-                    <span className="truncate">{g.name}</span>
-                  </>
-                ),
-              }))}
-              onSelect={(groupId) => set({ groupId, ...(groupId !== state.activeGroupId ? { sprintId: null } : {}) })}
-              display={
-                <>
-                  <WorkspaceIcon group={selectedGroup} size="xs" />
-                  <span className="truncate">{selectedGroup.name}</span>
-                </>
-              }
-            />
-          )}
+          <WorkspacePill
+            value={task.groupId}
+            onSelect={(groupId) => set({ groupId, ...(groupId !== state.activeGroupId ? { sprintId: null } : {}) })}
+          />
         </div>
         <SuggestLine
           applied={[

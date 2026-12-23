@@ -22,7 +22,7 @@ import {
   syncFutureEvents,
   updateEvent,
 } from "../domain/events.ts";
-import { isPersonalGroup, resolveTargetSync, syncedHabitLogClause, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
+import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedHabitLogClause, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { generateOccurrences, ruleHitsDate } from "../domain/recurrence.ts";
 import { addDays, today } from "../domain/time.ts";
@@ -127,6 +127,12 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     const ordinary = !!b.ordinary;
     const kind = ordinary ? "other" : KINDS.includes(b.kind) ? (b.kind as EventKind) : "other";
     const status = b.status && ["planned", "done", "missed"].includes(b.status) ? b.status : undefined;
+    let eventGroupId = c.get("groupId");
+    if (b.groupId != null) {
+      const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
+      if (!isGroupMember(db, requested, c.get("user").id)) throw new HttpError(403, "forbidden group");
+      eventGroupId = requested;
+    }
     const input = {
       title,
       note: v.str(b.note ?? "", "note", 5000),
@@ -138,7 +144,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
       attendeeIds: attendees(db, b.attendeeIds ?? [c.get("user").id]),
       sp: ordinary ? null : v.points(b.sp, "sp"),
       ordinary,
-      groupId: c.get("groupId"),
+      groupId: eventGroupId,
       ...(status ? { status } : {}),
     };
     const userId = c.get("user").id;

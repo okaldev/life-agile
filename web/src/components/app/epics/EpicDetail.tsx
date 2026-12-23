@@ -16,6 +16,7 @@ import { CategoryDot, EmptyState, EpicMark, fmtSp, SpBadge } from "../common";
 import { useConfirm } from "../ConfirmDialog";
 import { compareTasks, TaskCard } from "../TaskCard";
 import { useTaskDialog } from "../TaskDialog";
+import { WorkspacePill } from "../TaskView";
 
 export const COLORS = ["#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#ec4899", "#8b5cf6", "#64748b"];
 const GROUPS: TaskStatus[] = ["in_progress", "todo", "done"];
@@ -44,14 +45,16 @@ export function ProgressBar({ e }: { e: EpicSummary }) {
 }
 
 export function EpicForm({ draft, onClose }: { draft: Draft; onClose: (saved?: Epic) => void }) {
+  const { state } = useStore();
   const [d, setD] = useState<Draft>(draft);
+  const [groupId, setGroupId] = useState<number | null>(state.activeGroupId ?? state.groups[0]?.id ?? null);
   const [busy, setBusy] = useState(false);
   const save = async (ev: { preventDefault(): void }) => {
     ev.preventDefault();
     if (!d.title.trim() || busy) return;
     setBusy(true);
     try {
-      const body = { title: d.title, description: d.description, color: d.color };
+      const body = { title: d.title, description: d.description, color: d.color, ...(!d.id ? { groupId } : {}) };
       const epic = d.id ? await api.patch<Epic>(`/api/epics/${d.id}`, body) : await api.post<Epic>("/api/epics", body);
       onClose(epic);
     } finally {
@@ -89,6 +92,14 @@ export function EpicForm({ draft, onClose }: { draft: Draft; onClose: (saved?: E
             <input type="color" value={d.color} onChange={(e) => setD({ ...d, color: e.target.value })} className="size-7 rounded border bg-transparent" aria-label="Özel renk" />
           </div>
         </div>
+        {!d.id && state.groups.length > 1 && (
+          <div className="space-y-1.5">
+            <Label>Çalışma alanı</Label>
+            <div>
+              <WorkspacePill value={groupId} onSelect={(id) => setGroupId(id)} />
+            </div>
+          </div>
+        )}
       </div>
       <DialogFooter className="border-t p-4">
         <Button type="button" variant="ghost" onClick={() => onClose()}>
