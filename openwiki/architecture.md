@@ -60,20 +60,19 @@ data/agile.db      persistent volume
 | `/tekrarlayan` | Tekrarlayanlar: tabs Sorumluluklar (recurring rules), İyi alışkanlıklar, Kötü alışkanlıklar (`?tab=iyi`, `?tab=kotu`) |
 | `/planlama` | Planning wizard |
 | `/dashboard` | Metrics |
-| `/is` | İş: work tasks and work projects, only with the İş add-on on ([work.md](work.md)) |
 | `/ayarlar` | Settings |
 | `/giris` | Login |
 
 ### Navigation
 
-- Main navigation (sidebar, mobile bottom bar): Sprint, Backlog, Tekrarlayanlar, Dashboard, Ayarlar. The sidebar also shows **İş** when the user has the İş add-on on, and **Zaman** when focus is on.
+- Main navigation (sidebar, mobile bottom bar): Sprint, Backlog, Tekrarlayanlar, Dashboard, Ayarlar.
 - Two items open a tab group (`TAB_GROUPS` in `web/src/components/app/WorkTabs.tsx`):
   - **Sprint:** Bugün · Takvim · Board. The planning page belongs to this group.
   - **Backlog:** Backlog · Epikler.
 - Each group item opens the view of the group used last on this device (`localStorage` `la.workPage`, `la.backlogPage`; defaults: the calendar, the backlog).
 - On the pages of a group the header shows `GroupTabs` in place of the title: the group's views as tabs and a **Sprint planlama** button (green dot while a planning session is open). The Sprint group also has the **Gün** button: a choice between the day wizards (`?gun=sec`, then `?gun=planla|degerlendir`, opened by `WizardHost` in `AppShell.tsx`; see [today.md](today.md#day-wizards)). On narrow screens the buttons show icons only; when the header is too narrow, the tabs scroll and the partner and activity buttons keep their place. Each view keeps its own URL.
 - Mobile bottom bar: Sprint, Backlog, Tekrarlayanlar, Dashboard, Menü (Ayarlar, theme, logout).
-- Opening the app shows the page used last on this device (`resumeLastPage` in `App.tsx`): when the first page of a browser tab or PWA session is `/`, it goes to `la.lastPage` (the path of the last page). Later visits to `/` in the same session stay on the calendar. The views inside pages keep their own saved choice: `la.todayMode`, `la.calendarPanel`, `la.recurringTab`, `la.backlogSort`, `la.dashUser`, `la.view` (person filter), `la.workTab` (İş page tab).
+- Opening the app shows the page used last on this device (`resumeLastPage` in `App.tsx`): when the first page of a browser tab or PWA session is `/`, it goes to `la.lastPage` (the path of the last page). Later visits to `/` in the same session stay on the calendar. The views inside pages keep their own saved choice: `la.todayMode`, `la.calendarPanel`, `la.recurringTab`, `la.backlogSort`, `la.dashUser`, `la.view` (person filter).
 - Drag and drop on touch screens: Board and Backlog (`@dnd-kit` touch sensor, press then drag), Bugün time view ([today.md](today.md)), calendar items ([calendar.md](calendar.md)).
 
 Any page takes `?task=<id>` or `?epic=<id>`: the task or epic opens in the detail panel (deep link).

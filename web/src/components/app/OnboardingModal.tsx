@@ -1,6 +1,6 @@
 // First-run 3-step onboarding wizard + reusable FeatureTogglesList shared with Ayarlar > Özellikler.
 import type { UiFeatures } from "@shared/types.ts";
-import { ArrowRight, Briefcase, Cake, CalendarDays, CircleCheck, Coffee, Repeat, Sparkles, Timer } from "lucide-react";
+import { ArrowRight, Cake, CalendarDays, CircleCheck, Coffee, Repeat, Sparkles, Timer } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -14,7 +14,6 @@ export const FEATURE_META: { key: keyof UiFeatures; label: string; hint: string;
   { key: "recurring", label: "Tekrarlayan sorumluluklar", hint: "Her hafta veya ay otomatik oluşan görevler.", icon: Repeat },
   { key: "ordinary", label: "Günlük işler", hint: "Yemek, hazırlık gibi eforsuz günlük akış kayıtları.", icon: Coffee },
   { key: "birthdays", label: "Doğum günleri", hint: "Takvim ve Bugün ekranlarında doğum günü rozetleri.", icon: Cake },
-  { key: "work", label: "İş takibi", hint: "Şirket işlerin için ayrı bir İş sekmesi. Görevler sprintte ve takvimde kalır.", icon: Briefcase },
 ];
 
 export function FeatureTogglesList({

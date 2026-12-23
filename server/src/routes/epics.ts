@@ -51,8 +51,8 @@ export function epicRoutes(db: DB): Hono<AppEnv> {
     const color = v.str(b.color ?? DEFAULT_COLOR, "color", 20) || DEFAULT_COLOR;
     const rank = (db.prepare("SELECT coalesce(max(rank), 0) + 1 AS r FROM epics").get() as { r: number }).r;
     const res = db
-      .prepare("INSERT INTO epics (title, description, color, rank, is_work, created_by, group_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(title, description, color, rank, b.isWork ? 1 : 0, c.get("user").id, c.get("groupId"));
+      .prepare("INSERT INTO epics (title, description, color, rank, created_by, group_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(title, description, color, rank, c.get("user").id, c.get("groupId"));
     const epic = getEpic(db, Number(res.lastInsertRowid))!;
     emit(c, "epic.upsert", epic);
     logActivity(db, c, "create", "epic", epic.id, `"${short(epic.title)}" epikini oluşturdu`);
@@ -80,7 +80,6 @@ export function epicRoutes(db: DB): Hono<AppEnv> {
       if (typeof b.rank !== "number") throw new HttpError(400, "bad rank");
       cols.rank = b.rank;
     }
-    if ("isWork" in b) cols.is_work = b.isWork ? 1 : 0;
     if (Object.keys(cols).length === 0) return c.json(prev);
     cols.updated_at = nowIso();
     db.prepare(`UPDATE epics SET ${Object.keys(cols).map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).run(
@@ -89,16 +88,6 @@ export function epicRoutes(db: DB): Hono<AppEnv> {
     );
     const epic = getEpic(db, id)!;
     emit(c, "epic.upsert", epic);
-    if (epic.isWork && !prev.isWork) {
-      const ids = (db.prepare("SELECT id FROM tasks WHERE epic_id = ? AND is_work = 0").all(id) as { id: number }[]).map((r) => r.id);
-      if (ids.length) {
-        db.prepare("UPDATE tasks SET is_work = 1, updated_at = ? WHERE epic_id = ? AND is_work = 0").run(nowIso(), id);
-        for (const tid of ids) {
-          const t = getTask(db, tid);
-          if (t) emit(c, "task.upsert", t);
-        }
-      }
-    }
     if (cols.status && cols.status !== prev.status)
       logActivity(db, c, "update", "epic", id, `"${short(epic.title)}" epikini ${epic.status === "done" ? "tamamladı" : "yeniden açtı"}`);
     return c.json(epic);

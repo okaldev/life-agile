@@ -51,7 +51,6 @@ Life Agile supports two authentication methods for `/mcp`:
 - Every MCP tool dispatches through the internal Hono domain router (`server/src/app.ts`).
 - Mutations run the same validation, transactions, task history, activity log, partner push hooks, and SSE broadcasts as the web app. Open browser tabs update live.
 - User-scoped read tools (`get_today`, `list_tasks`, `list_calendar_items`, `get_habit_stats`, `get_sprint_report`, `get_metrics`, `list_recurring_rules`) default to the authenticated token owner. Pass `userId` / `assigneeId` to inspect another user, or `allUsers: true` for everyone.
-- `list_tasks` takes `isWork` to filter work tasks. `create_task`, `update_task`, `create_epic` and `update_epic` take `isWork` ([work.md](work.md)).
 - Safe mode excludes permanent deletes (`DELETE` routes) and sprint lifecycle transitions (`planning/start`, `planning/finish`, `planning/cancel`, `planning/schedule`). Task cancellation (`cancelled: true`) and item status marking (`planned`/`done`/`missed`) remain available.
 
 ## Tools (31)

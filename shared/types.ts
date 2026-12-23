@@ -231,7 +231,6 @@ export interface Epic {
   color: string;
   status: EpicStatus;
   rank: number;
-  isWork: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -281,7 +280,6 @@ export interface Task {
   unplannedAt: string | null;
   /** Cancelled: not needed any more. Not done, not carried, not counted. */
   cancelledAt: string | null;
-  isWork: boolean;
   groupId?: number | null;
 }
 
@@ -353,7 +351,6 @@ export interface RecurringRule {
   endTime: string | null;
   defaultSp: number | null;
   active: boolean;
-  isWork: boolean;
   assigneeIds: number[];
 }
 
@@ -411,7 +408,6 @@ export interface UiFeatures {
   recurring: boolean;
   ordinary: boolean;
   birthdays: boolean;
-  work: boolean;
 }
 
 export const DEFAULT_UI_FEATURES: UiFeatures = {
@@ -420,7 +416,6 @@ export const DEFAULT_UI_FEATURES: UiFeatures = {
   recurring: true,
   ordinary: true,
   birthdays: true,
-  work: false,
 };
 
 export type GroupKind = "private" | "shared";

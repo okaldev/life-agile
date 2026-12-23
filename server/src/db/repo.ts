@@ -88,7 +88,6 @@ export function mapTask(r: Row): Task {
     blocks,
     progressManual: r.progress_manual ?? null,
     groupId: r.group_id ?? null,
-    isWork: !!r.is_work,
     missedAt: r.missed_at ?? null,
     progress: computeProgress({
       status: r.status,
@@ -199,7 +198,6 @@ export function mapRule(r: Row): RecurringRule {
     endTime: r.end_time ?? null,
     defaultSp: r.default_sp ?? null,
     active: !!r.active,
-    isWork: !!r.is_work,
     assigneeIds: ids(r.assignee_ids),
   };
 }
@@ -245,7 +243,6 @@ export function mapEpic(r: Row): Epic {
     color: r.color,
     status: r.status,
     rank: r.rank,
-    isWork: !!r.is_work,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };

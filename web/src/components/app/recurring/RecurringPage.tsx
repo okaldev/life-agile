@@ -67,7 +67,6 @@ export function RuleForm({
       dayOfMonth: d.dayOfMonth,
       defaultSp: d.defaultSp,
       active: d.active,
-      isWork: d.isWork,
       assigneeIds: d.assigneeIds,
     };
     if (submit) await submit(body);
@@ -78,10 +77,9 @@ export function RuleForm({
 
   // Shared pickers of the task view: people, default SP, category.
   const f = taskFields(
-    { assigneeIds: d.assigneeIds, status: "todo", sp: d.defaultSp, categoryId: d.categoryId, priority: 0, dueDate: null, isWork: d.isWork },
+    { assigneeIds: d.assigneeIds, status: "todo", sp: d.defaultSp, categoryId: d.categoryId, priority: 0, dueDate: null },
     (p) => {
       if (p.assigneeIds) set({ assigneeIds: p.assigneeIds });
-      if ("isWork" in p) set({ isWork: !!p.isWork });
       if ("sp" in p) set({ defaultSp: p.sp ?? null });
       if ("categoryId" in p) set({ categoryId: p.categoryId ?? null });
     },
@@ -203,7 +201,6 @@ export function RuleForm({
             <TimeProp startTime={d.startTime} endTime={d.endTime} onChange={(startTime, endTime) => set({ startTime, endTime })} />
           )}
           {f.category("pill")}
-          {f.work("pill")}
           <button
             type="button"
             onClick={() => set({ active: !d.active })}
@@ -307,7 +304,6 @@ function DutiesTab() {
     startTime: null,
     endTime: null,
     defaultSp: 1,
-    isWork: false,
     active: true,
     assigneeIds: state.me ? [state.me.id] : [],
     timesPerWeek: null,

@@ -1,11 +1,11 @@
 // One look for calendar items on Bugün and Takvim: timed boxes, routine bands and all-day cards.
 // Both pages keep their own placing, dragging and clicks; only the look lives here. See openwiki/calendar.md (Look).
 import type { BadHabit, CalendarEvent, Category, Epic, HabitLog, MarkStatus, Task, TaskBlock, User } from "@shared/types.ts";
-import { Briefcase, Check, CircleCheck, Coffee, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { Check, CircleCheck, Coffee, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { daysBetween, timeToMinutes } from "@/lib/dates";
 import type { State as AppState } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { CategoryDot, EpicTag, UserAvatar, WORK_NOTCH } from "../common";
+import { CategoryDot, EpicTag, UserAvatar } from "../common";
 import { kindMeta } from "./eventMeta";
 
 /** Timed items of 8 hours or more (total span across days) render as a background band. */
@@ -39,7 +39,6 @@ export interface Look {
   status: MarkStatus;
   /** From a repeating rule (a duty such as a work day): drawn quiet, dashed and without a color fill. */
   routine: boolean;
-  work?: boolean;
   /** A planned or missed good habit: dashed outline until it is done. */
   dashed: boolean;
   /** Ordinary daily activity ("Günlük iş"): calm neutral/gray tone. */
@@ -127,7 +126,6 @@ export function lookOf(state: AppState, it: LookSource): Look {
     people: users(it.task.assigneeIds),
     status: it.status,
     routine: it.task.recurringRuleId != null,
-    work: it.task.isWork && state.uiFeatures.work,
     dashed: false,
     parts: n > 1 ? `${it.task.blocks.findIndex((b) => b.id === it.block.id) + 1}/${n}` : null,
   };
@@ -141,7 +139,6 @@ export function timedClass(l: Look): string {
     l.ordinary && "border border-border/70 bg-muted/50 text-muted-foreground shadow-none",
     l.people.length > 1 ? "@[64px]:pr-9" : l.people.length ? "@[64px]:pr-5" : "",
     l.status !== "planned" && "opacity-60",
-    l.work && !l.routine && WORK_NOTCH,
   );
 }
 
@@ -167,7 +164,6 @@ export function LookTitle({ l, className }: { l: Look; className?: string }) {
       <StatusIcon status={l.status} />
       {Icon && <Icon className="size-3 shrink-0" style={{ color: l.iconColor }} />}
       {l.category && <CategoryDot category={l.category} className="size-1.5" />}
-      {l.work && <Briefcase className="size-2.5 shrink-0 text-muted-foreground" aria-label="İş" />}
       <span className={cn("truncate", l.routine && "text-foreground/80")}>{l.title}</span>
       {l.parts && <span className="shrink-0 font-normal text-muted-foreground">{l.parts}</span>}
     </p>
@@ -207,7 +203,6 @@ export function BandLabel({ l, time }: { l: Look; time: string }) {
     <span className="@container relative flex w-full min-w-0 items-center gap-1 text-[11px] leading-tight text-muted-foreground">
       <StatusIcon status={l.status} />
       {Icon && <Icon className="size-3 shrink-0" style={{ color: l.iconColor }} />}
-      {l.work && <Briefcase className="size-2.5 shrink-0" aria-label="İş" />}
       <span className={cn("truncate", l.people.length > 1 ? "@[64px]:pr-8" : "@[64px]:pr-4")}>
         <span className={cn("font-medium text-foreground", l.status === "missed" && "line-through")}>{l.title}</span> · {time}
       </span>

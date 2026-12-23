@@ -33,7 +33,6 @@ export const PAGE_LABEL: Record<string, string> = {
   vision: "Vision Board",
   planning: "Planlama",
   dashboard: "Dashboard",
-  "work-items": "İş",
   time: "Zaman",
   settings: "Ayarlar",
 };

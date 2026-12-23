@@ -160,7 +160,6 @@ export const MCP_TOOLS: McpTool[] = [
         allUsers: { type: "boolean", description: "Set true to include tasks for all users (default: false)." },
         status: { type: "string", enum: ["todo", "in_progress", "done"], description: "Filter by status." },
         epicId: { type: "integer", description: "Filter by epic ID." },
-        isWork: { type: "boolean", description: "Filter work tasks (true) or non-work tasks (false)." },
         categoryId: { type: "integer", description: "Filter by category ID." },
         query: { type: "string", description: "Case-insensitive text search in title and description." },
         includeCancelled: { type: "boolean", description: "Include cancelled tasks (default: false)." },
@@ -191,7 +190,6 @@ export const MCP_TOOLS: McpTool[] = [
       if (uid !== null) tasks = tasks.filter((t) => t.assigneeIds.includes(uid));
       if (typeof args.status === "string") tasks = tasks.filter((t) => t.status === args.status);
       if (typeof args.epicId === "number") tasks = tasks.filter((t) => t.epicId === args.epicId);
-      if (typeof args.isWork === "boolean") tasks = tasks.filter((t) => t.isWork === args.isWork);
       if (typeof args.categoryId === "number") tasks = tasks.filter((t) => t.categoryId === args.categoryId);
       if (typeof args.query === "string" && args.query.trim()) {
         const q = args.query.trim().toLowerCase();
@@ -232,7 +230,6 @@ export const MCP_TOOLS: McpTool[] = [
         sprintId: { type: ["integer", "null"], description: "Sprint ID, or null for backlog." },
         categoryId: { type: ["integer", "null"], description: "Category ID." },
         epicId: { type: ["integer", "null"], description: "Epic ID." },
-        isWork: { type: "boolean", description: "Work task (İş add-on)." },
         sp: SP_SCHEMA,
         priority: { type: "integer", minimum: 0, maximum: 3, description: "0=none, 1=low, 2=high, 3=urgent." },
         dueDate: { type: ["string", "null"], description: "Due date YYYY-MM-DD." },
@@ -253,7 +250,6 @@ export const MCP_TOOLS: McpTool[] = [
         "sprintId",
         "categoryId",
         "epicId",
-        "isWork",
         "sp",
         "priority",
         "dueDate",
@@ -281,7 +277,6 @@ export const MCP_TOOLS: McpTool[] = [
         priority: { type: "integer", minimum: 0, maximum: 3 },
         categoryId: { type: ["integer", "null"] },
         epicId: { type: ["integer", "null"] },
-        isWork: { type: "boolean" },
         sprintId: { type: ["integer", "null"], description: "Sprint ID or null to move to backlog." },
         dueDate: { type: ["string", "null"] },
         assigneeIds: { type: "array", items: { type: "integer" } },
@@ -302,7 +297,6 @@ export const MCP_TOOLS: McpTool[] = [
         "priority",
         "categoryId",
         "epicId",
-        "isWork",
         "sprintId",
         "dueDate",
         "assigneeIds",
@@ -705,13 +699,12 @@ export const MCP_TOOLS: McpTool[] = [
         title: { type: "string" },
         description: { type: "string" },
         color: { type: "string", description: "Hex color like #6366f1." },
-        isWork: { type: "boolean", description: "Work project (İş add-on)." },
       },
       required: ["title"],
       additionalProperties: false,
     },
     async run(args, { call }) {
-      return call("POST", "/epics", pick(args, ["title", "description", "color", "isWork"]));
+      return call("POST", "/epics", pick(args, ["title", "description", "color"]));
     },
   },
   {
@@ -725,13 +718,12 @@ export const MCP_TOOLS: McpTool[] = [
         description: { type: "string" },
         color: { type: "string" },
         status: { type: "string", enum: ["open", "done"] },
-        isWork: { type: "boolean" },
       },
       required: ["epicId"],
       additionalProperties: false,
     },
     async run(args, { call }) {
-      return call("PATCH", `/epics/${reqInt(args, "epicId")}`, pick(args, ["title", "description", "color", "status", "isWork"]));
+      return call("PATCH", `/epics/${reqInt(args, "epicId")}`, pick(args, ["title", "description", "color", "status"]));
     },
   },
 

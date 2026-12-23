@@ -1,7 +1,7 @@
 // Read-first task view: values are shown as text; a click on a value opens a small editor (popover or inline).
 // Each value appears once. See openwiki/requirements.md (Task dialog).
 import type { Comment, Epic, MarkStatus, Task, TaskDetail, TaskStatus } from "@shared/types.ts";
-import { ArrowRightLeft, ArrowUpRight, Ban, Briefcase, CalendarDays, Check, CheckCheck, Flag, MoreHorizontal, Plus, Repeat, Send, Trash2, Undo2, X, Zap } from "lucide-react";
+import { ArrowRightLeft, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, Flag, MoreHorizontal, Plus, Repeat, Send, Trash2, Undo2, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -347,17 +347,13 @@ function toRuleDraft(t: Task): RuleDraft {
     endTime: t.endTime,
     defaultSp: t.sp,
     active: true,
-    isWork: t.isWork,
     assigneeIds: t.assigneeIds,
     timesPerWeek: null,
     dayOfMonth: null,
   };
 }
 
-export type FieldTask = Pick<Task, "assigneeIds" | "status" | "sp" | "categoryId" | "priority" | "dueDate"> & {
-  epicId?: number | null;
-  isWork?: boolean;
-};
+export type FieldTask = Pick<Task, "assigneeIds" | "status" | "sp" | "categoryId" | "priority" | "dueDate"> & { epicId?: number | null };
 export type StoreState = ReturnType<typeof useStore>["state"];
 
 /**
@@ -416,19 +412,6 @@ export function taskFields(t: FieldTask, update: (patch: Patch) => void, state: 
       />
     ),
     due: (look: Look) => <DueProp look={look} value={t.dueDate} overdue={!!overdue} onChange={(dueDate) => update({ dueDate })} />,
-    work: (look: Look) =>
-      state.uiFeatures.work ? (
-        <Choice
-          look={look}
-          value={!!t.isWork}
-          options={[
-            { key: "work", value: true, label: (<><Briefcase className="size-3.5" /> İş görevi</>) },
-            { key: "none", value: false, label: <Muted>İş değil</Muted> },
-          ]}
-          onSelect={(isWork) => update({ isWork })}
-          display={t.isWork ? (<><Briefcase className="size-3.5" /> İş</>) : <Muted>İş değil</Muted>}
-        />
-      ) : null,
   };
 }
 
@@ -660,7 +643,6 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
           {f.category("pill")}
           {f.epic("pill")}
           {t.epicId && <OpenEpicButton epicId={t.epicId} />}
-          {f.work("pill")}
           {f.priority("pill")}
           {f.due("pill")}
           {f.calendar("pill")}

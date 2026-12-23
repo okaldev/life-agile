@@ -4,7 +4,7 @@ import { shortDate } from "@/lib/dates";
 import { hoverProps, markStyle, PartnerTag, usePartnerMark } from "@/lib/hover";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { Assignees, CategoryDot, EpicTag, isWorkShown, SpBadge, WORK_NOTCH, WorkMark } from "./common";
+import { Assignees, CategoryDot, EpicTag, SpBadge } from "./common";
 import { usePanel } from "./DetailPanel";
 
 /** Partner ring color when the partner points at or opens this task. */
@@ -18,7 +18,6 @@ export function TaskMeta({ task, showDate = true, showEpic = true }: { task: Tas
   const epic = showEpic && task.epicId ? state.epics.find((e) => e.id === task.epicId) : undefined;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-      <WorkMark task={task} />
       {epic && <EpicTag epic={epic} />}
       {task.recurringRuleId && <Repeat className="size-3" aria-label="Tekrarlayan" />}
       {task.carriedFromSprintId && !task.recurringRuleId && <Undo2 className="size-3 text-amber-600" aria-label="Devreden" />}
@@ -101,7 +100,6 @@ export function TaskCard({
       onKeyDown={(e) => e.key === "Enter" && onClick?.()}
       className={cn(
         "relative cursor-pointer rounded-lg border bg-card p-2 text-left shadow-xs transition-shadow select-none hover:shadow-sm",
-        isWorkShown(task, state.uiFeatures) && cn(WORK_NOTCH, "before:rounded-l-lg"),
         (task.status === "done" || task.cancelledAt) && "opacity-60",
         dragging && "rotate-1 shadow-lg",
         mark && "ring-2",

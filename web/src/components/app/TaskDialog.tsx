@@ -93,14 +93,12 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
       sp: task.sp ?? null,
       categoryId: task.categoryId ?? null,
       epicId: task.epicId ?? null,
-      isWork: task.isWork ?? false,
       priority: task.priority ?? 1,
       dueDate: task.dueDate ?? null,
     },
     (p) => {
       sug.touch(p);
-      const epic = p.epicId ? state.epics.find((e) => e.id === p.epicId) : undefined;
-      set((epic?.isWork ? { ...p, isWork: true } : p) as TaskDraft);
+      set(p as TaskDraft);
     },
     state,
   );
@@ -145,7 +143,6 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
         <div className="flex flex-wrap gap-1.5">
           {f.category("pill")}
           {f.epic("pill")}
-          {f.work("pill")}
           {f.priority("pill")}
           {f.due("pill")}
           <ScheduleBadge task={task} onChange={set} />

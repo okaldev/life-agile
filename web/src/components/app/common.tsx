@@ -1,6 +1,5 @@
 // Small shared UI pieces: avatars, person filter, SP and assignee pickers, category dot.
 import type { Category, Epic, Task, User } from "@shared/types.ts";
-import { Briefcase } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
@@ -150,19 +149,6 @@ export function AssigneePicker({ value, onChange }: { value: number[]; onChange:
 }
 
 /** Epic mark: a small square in the epic color (a category is a round dot). */
-export const WORK_NOTCH =
-  "before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-amber-600 before:content-['']";
-
-export function isWorkShown(task: { isWork?: boolean }, features: { work: boolean }): boolean {
-  return !!task.isWork && features.work;
-}
-
-export function WorkMark({ task, className }: { task: { isWork?: boolean }; className?: string }) {
-  const { state } = useStore();
-  if (!task.isWork || !state.uiFeatures.work) return null;
-  return <Briefcase className={cn("size-3 shrink-0 text-muted-foreground", className)} aria-label="İş" />;
-}
-
 export function EpicMark({ epic, className }: { epic: Pick<Epic, "color">; className?: string }) {
   return <span className={cn("inline-block size-2 shrink-0 rounded-[2px]", className)} style={{ backgroundColor: epic.color }} />;
 }

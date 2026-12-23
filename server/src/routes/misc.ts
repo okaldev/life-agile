@@ -61,7 +61,6 @@ export function getUserUiPrefs(db: DB, userId: number): { uiFeatures: UiFeatures
       recurring: parsed.recurring ?? DEFAULT_UI_FEATURES.recurring,
       ordinary: parsed.ordinary ?? DEFAULT_UI_FEATURES.ordinary,
       birthdays: parsed.birthdays ?? DEFAULT_UI_FEATURES.birthdays,
-      work: parsed.work ?? DEFAULT_UI_FEATURES.work,
     },
     onboarded: !!row?.onboarded_at,
   };
@@ -167,7 +166,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const cur = getUserUiPrefs(db, userId);
     const nextFeatures: UiFeatures = { ...cur.uiFeatures };
     if (b.features && typeof b.features === "object") {
-      for (const k of ["focus", "habits", "recurring", "ordinary", "birthdays", "work"] as const) {
+      for (const k of ["focus", "habits", "recurring", "ordinary", "birthdays"] as const) {
         if (k in b.features) nextFeatures[k] = !!b.features[k];
       }
     }
@@ -243,7 +242,6 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     if ("endTime" in b) cols.end_time = v.time(b.endTime, "endTime");
     if ("defaultSp" in b) cols.default_sp = v.points(b.defaultSp, "defaultSp");
     if ("active" in b) cols.active = b.active ? 1 : 0;
-    if ("isWork" in b) cols.is_work = b.isWork ? 1 : 0;
     if ("timesPerWeek" in b) {
       cols.times_per_week = v.int(b.timesPerWeek, "timesPerWeek", 1, 7);
       // "N times a week" has no days and no time.

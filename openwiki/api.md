@@ -51,8 +51,8 @@ All `/api/*` routes need a session cookie, except `/api/health`. Write calls (`P
 | GET | `/api/tasks?sprintId=` / `?backlog=1` | Task list |
 | GET | `/api/tasks/:id` | Task with checklist and comments |
 | GET | `/api/tasks/:id/history` | Change history, newest first |
-| POST | `/api/tasks` | Create. `assigneeIds` required. `epicId` optional (400 if the epic does not exist). `isWork` optional; a task in a work epic is a work task unless `isWork: false` is sent ([work.md](work.md)) |
-| PATCH | `/api/tasks/:id` | Partial update (any field, `isWork`, `assigneeIds`, `progressManual`, `unplanned: boolean`, `cancelled: boolean`). `sp` must be 0, 0.5, 1, 2, 3, 4, 5 or null. `date/startTime/endTime` edit the single part; 409 if the task has several parts |
+| POST | `/api/tasks` | Create. `assigneeIds` required. `epicId` optional (400 if the epic does not exist) |
+| PATCH | `/api/tasks/:id` | Partial update (any field, `assigneeIds`, `progressManual`, `unplanned: boolean`, `cancelled: boolean`). `sp` must be 0, 0.5, 1, 2, 3, 4, 5 or null. `date/startTime/endTime` edit the single part; 409 if the task has several parts |
 | DELETE | `/api/tasks/:id` | Delete |
 | POST | `/api/backlog/reorder` | `{ids: number[]}` sets `backlog_rank` in this order |
 | POST | `/api/tasks/:id/blocks` | `{date, endDate?, startTime?, endTime?}` adds a calendar part (span rules: [calendar.md](calendar.md)) |
@@ -68,8 +68,8 @@ All `/api/*` routes need a session cookie, except `/api/health`. Write calls (`P
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/epics` | Epics with `taskCount`, `doneCount`, `totalSp`, `doneSp` ([epics.md](epics.md)) |
-| POST | `/api/epics` | `{title, description?, color?, isWork?}` |
-| PATCH | `/api/epics/:id` | `{title?, description?, color?, status?: 'open'|'done', rank?, isWork?}`. Setting `isWork: true` marks the epic's tasks as work tasks |
+| POST | `/api/epics` | `{title, description?, color?}` |
+| PATCH | `/api/epics/:id` | `{title?, description?, color?, status?: 'open'|'done', rank?}` |
 | DELETE | `/api/epics/:id` | Deletes the epic; its tasks stay without an epic |
 | GET | `/api/epics/:id/tasks` | All tasks of the epic (all sprints and the backlog) |
 

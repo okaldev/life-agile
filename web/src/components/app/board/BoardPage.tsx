@@ -38,7 +38,7 @@ function DraggableCard({ task }: { task: Task }) {
   );
 }
 
-function Column({ status, tasks, sprintId, workOnly }: { status: TaskStatus; tasks: Task[]; sprintId: number; workOnly: boolean }) {
+function Column({ status, tasks, sprintId }: { status: TaskStatus; tasks: Task[]; sprintId: number }) {
   const { setNodeRef, isOver } = useDroppable({ id: status });
   const { openNew } = useTaskDialog();
   // Cancelled tasks sit at the end of the done column; they do not count.
@@ -62,7 +62,7 @@ function Column({ status, tasks, sprintId, workOnly }: { status: TaskStatus; tas
           variant="ghost"
           size="icon"
           className="ml-auto size-7"
-          onClick={() => openNew(workOnly ? { sprintId, status, isWork: true } : { sprintId, status })}
+          onClick={() => openNew({ sprintId, status })}
           aria-label="Görev ekle"
         >
           <Plus className="size-4" />
@@ -108,7 +108,7 @@ function NoSprint() {
   );
 }
 
-export default function BoardPage({ workOnly = false }: { workOnly?: boolean }) {
+export default function BoardPage() {
   const { state, patchTask } = useStore();
   const { openNew } = useTaskDialog();
   const ask = useConfirm();
@@ -121,13 +121,8 @@ export default function BoardPage({ workOnly = false }: { workOnly?: boolean }) 
   );
 
   const sprintTasks = useMemo(
-    () =>
-      sprint
-        ? Object.values(state.tasks).filter(
-            (t) => isActiveWork(t, state) && (!workOnly || (t.isWork && !!state.me && t.assigneeIds.includes(state.me.id))),
-          )
-        : [],
-    [state.tasks, sprint, state.plannedSprint, workOnly, state.me],
+    () => (sprint ? Object.values(state.tasks).filter((t) => isActiveWork(t, state)) : []),
+    [state.tasks, sprint, state.plannedSprint],
   );
   // Recurring: per rule, the open occurrences up to today; when none is today, the next open one.
   // "Gelecek tekrarlar" shows all of them (openwiki/requirements.md, Board).
@@ -146,12 +141,12 @@ export default function BoardPage({ workOnly = false }: { workOnly?: boolean }) 
   const visible = useMemo(
     () =>
       sprintTasks
-        .filter((t) => workOnly || matchesView(t, state.view))
+        .filter((t) => matchesView(t, state.view))
         .filter((t) => showFuture || !t.recurringRuleId || !t.date || t.date <= state.today || t.status !== "todo" || nextRecurring.has(t.id))
         // Missed recurring occurrences are finished business; the calendar and dashboard still show them.
         .filter((t) => !(t.recurringRuleId && t.missedAt))
         .sort(compareTasks),
-    [sprintTasks, state.view, state.today, showFuture, nextRecurring, workOnly],
+    [sprintTasks, state.view, state.today, showFuture, nextRecurring],
   );
 
   if (!sprint) return <NoSprint />;
@@ -180,25 +175,21 @@ export default function BoardPage({ workOnly = false }: { workOnly?: boolean }) 
 
   return (
     // Desktop: the board fits the screen; only the columns scroll.
-    <div className={cn("flex flex-col gap-3", workOnly ? "md:h-[calc(100dvh-14rem-1px)]" : "md:h-[calc(100dvh-6rem-1px)]")}>
-      {!workOnly && <CompactSprintHeader sprint={sprint} tasks={sprintTasks.filter((t) => !t.cancelledAt)} />}
+    <div className="flex flex-col gap-3 md:h-[calc(100dvh-6rem-1px)]">
+      <CompactSprintHeader sprint={sprint} tasks={sprintTasks.filter((t) => !t.cancelledAt)} />
       <div className="flex flex-wrap items-center gap-2">
-        {!workOnly && (
-          <>
-            <ViewTabs />
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Switch checked={showFuture} onCheckedChange={setShowFuture} className="scale-90" />
-              Gelecek tekrarlar
-            </label>
-          </>
-        )}
+        <ViewTabs />
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Switch checked={showFuture} onCheckedChange={setShowFuture} className="scale-90" />
+          Gelecek tekrarlar
+        </label>
         <div className="ml-auto flex gap-2">
-          {!state.plannedSprint && !workOnly && (
+          {!state.plannedSprint && (
             <Button variant="outline" size="sm" onClick={startPlanning}>
               Sprinti kapat ve planla
             </Button>
           )}
-          <Button size="sm" onClick={() => openNew({ sprintId: sprint.id, date: null, ...(workOnly ? { isWork: true } : {}) })}>
+          <Button size="sm" onClick={() => openNew({ sprintId: sprint.id, date: null })}>
             <Plus className="size-4" /> Görev
           </Button>
         </div>
@@ -210,7 +201,6 @@ export default function BoardPage({ workOnly = false }: { workOnly?: boolean }) 
               key={s}
               status={s}
               sprintId={sprint.id}
-              workOnly={workOnly}
               tasks={visible.filter((t) => (t.cancelledAt ? "done" : t.status) === s).sort((a, b) => Number(!!a.cancelledAt) - Number(!!b.cancelledAt))}
             />
           ))}

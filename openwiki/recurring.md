@@ -24,7 +24,7 @@ Form (`RuleForm`, `web/src/components/app/recurring/RecurringPage.tsx`): the tas
 - when grooming starts for a planned sprint,
 - when a rule is created or changed while a sprint is active or planned (only for dates today or later; existing occurrences stay).
 
-For a "N times a week" rule it inserts N undated tasks (no part) while the sprint week is not over. For each date of a fixed rule it inserts a task with `recurring_rule_id` and `occurrence_date` and one calendar part (rule time), unless one already exists (unique index). SP = latest SP used by this rule in an earlier sprint, else `default_sp`. A work rule (`is_work`, v34) makes work tasks ([work.md](work.md)).
+For a "N times a week" rule it inserts N undated tasks (no part) while the sprint week is not over. For each date of a fixed rule it inserts a task with `recurring_rule_id` and `occurrence_date` and one calendar part (rule time), unless one already exists (unique index). SP = latest SP used by this rule in an earlier sprint, else `default_sp`.
 
 Deactivating a rule deletes its future `todo` occurrences in the active and planned sprint. Done occurrences stay.
 

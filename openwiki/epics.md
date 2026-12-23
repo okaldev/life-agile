@@ -10,7 +10,6 @@ An epic is a big goal that groups tasks, for example "Ev taşıma". Code: `serve
 - Deleting an epic keeps its tasks. Their `epic_id` becomes NULL and each changed task is sent as `task.upsert`.
 - Recurring occurrences and tasks made from retro actions get no epic.
 - `epicId` changes are written to the task history.
-- `is_work` (v34): a work epic is a project on the İş page. Its tasks are work tasks ([work.md](work.md)).
 
 ## Progress
 

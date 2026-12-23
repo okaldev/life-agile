@@ -30,7 +30,7 @@ Dates are `YYYY-MM-DD` strings in the app time zone (`APP_TIMEZONE`, default Eur
 - `birthdays`: `id`, `name`, `month` (1–12), `day` (1–31), `year` (nullable), `note`, `created_at`. Managed in Settings (`Ayarlar`) and shown on Takvim and Bugün alongside holidays.
 
 ### v29: per-user UI feature toggles and onboarding
-- `user_ui_prefs`: `user_id` (PK), `features_json` (`focus`, `habits`, `recurring`, `ordinary`, `birthdays` — true by default; `work` (v34) — false by default), `onboarded_at`. Controls client-side UI visibility only.
+- `user_ui_prefs`: `user_id` (PK), `features_json` (`focus`, `habits`, `recurring`, `ordinary`, `birthdays` — all true by default), `onboarded_at`. Controls client-side UI visibility only.
 
 ### v30: multi-tenant groups (workspaces)
 - `groups`: `id`, `name`, `kind` (`private` | `shared`), `created_by`, `created_at`. Max 2 groups per user (1 private + 1 shared).
@@ -41,11 +41,6 @@ Dates are `YYYY-MM-DD` strings in the app time zone (`APP_TIMEZONE`, default Eur
 ### v31: global master templates
 - `master_templates`: `id`, `kind` (`habit_good` | `habit_bad` | `recurring`), `name`, `normalized_name`, `usage_count`, `created_at`. Unique (`kind`, `normalized_name`).
 - `bad_habits.master_id`, `recurring_rules.master_id`: optional link to the global catalog.
-
-### v34: work tracking add-on
-- `tasks.is_work`, `epics.is_work`, `recurring_rules.is_work`: INTEGER 0/1, default 0. Marks company work for the İş page ([work.md](work.md)).
-- Partial index `tasks_is_work` on `tasks(is_work) WHERE is_work = 1`.
-- The flag does not change the group, the sprint, SP counts or who can see a row.
 
 ### categories
 `id`, `name`, `color`, `archived`. Seed: Ev, İş, Sağlık, Finans, Sosyal, Kişisel.

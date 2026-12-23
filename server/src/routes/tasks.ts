@@ -25,10 +25,7 @@ function validUsers(db: DB, ids: number[]): number[] {
 
 /** An epicId must point to an existing epic (else the foreign key would fail with 500). */
 function checkEpic(db: DB, cols: Record<string, unknown>): void {
-  if (cols.epic_id == null) return;
-  const epic = db.prepare("SELECT is_work FROM epics WHERE id = ?").get(cols.epic_id as number) as { is_work: number } | undefined;
-  if (!epic) throw new HttpError(400, "epicId invalid");
-  if (epic.is_work && !("is_work" in cols)) cols.is_work = 1;
+  if (cols.epic_id != null && !db.prepare("SELECT 1 FROM epics WHERE id = ?").get(cols.epic_id as number)) throw new HttpError(400, "epicId invalid");
 }
 
 function activeSprintId(db: DB, groupId?: number): number | null {
@@ -56,7 +53,6 @@ function columnsFrom(b: Record<string, any>): Record<string, unknown> {
   if ("description" in b) cols.description = v.str(b.description ?? "", "description", 20000);
   if ("categoryId" in b) cols.category_id = v.int(b.categoryId, "categoryId", 1, 1e9);
   if ("epicId" in b) cols.epic_id = v.int(b.epicId, "epicId", 1, 1e9);
-  if ("isWork" in b) cols.is_work = b.isWork ? 1 : 0;
   if ("sprintId" in b) cols.sprint_id = v.int(b.sprintId, "sprintId", 1, 1e9);
   if ("status" in b) {
     if (!["todo", "in_progress", "done"].includes(b.status)) throw new HttpError(400, "bad status");

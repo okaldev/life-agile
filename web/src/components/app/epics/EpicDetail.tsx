@@ -1,13 +1,12 @@
 // Epic detail (shown in the detail panel), progress bar and the epic form. See openwiki/epics.md.
 import type { Epic, EpicSummary, Task, TaskStatus } from "@shared/types.ts";
-import { Briefcase, Check, Link2, Pencil, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
+import { Check, Link2, Pencil, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
@@ -21,7 +20,7 @@ import { useTaskDialog } from "../TaskDialog";
 export const COLORS = ["#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#ec4899", "#8b5cf6", "#64748b"];
 const GROUPS: TaskStatus[] = ["in_progress", "todo", "done"];
 
-export type Draft = Pick<Epic, "title" | "description" | "color"> & { id?: number; isWork?: boolean };
+export type Draft = Pick<Epic, "title" | "description" | "color"> & { id?: number };
 
 export function ProgressBar({ e }: { e: EpicSummary }) {
   // SP when the tasks are estimated, else the task count.
@@ -45,7 +44,6 @@ export function ProgressBar({ e }: { e: EpicSummary }) {
 }
 
 export function EpicForm({ draft, onClose }: { draft: Draft; onClose: (saved?: Epic) => void }) {
-  const { state } = useStore();
   const [d, setD] = useState<Draft>(draft);
   const [busy, setBusy] = useState(false);
   const save = async (ev: { preventDefault(): void }) => {
@@ -53,7 +51,7 @@ export function EpicForm({ draft, onClose }: { draft: Draft; onClose: (saved?: E
     if (!d.title.trim() || busy) return;
     setBusy(true);
     try {
-      const body = { title: d.title, description: d.description, color: d.color, ...(d.isWork !== undefined ? { isWork: d.isWork } : {}) };
+      const body = { title: d.title, description: d.description, color: d.color };
       const epic = d.id ? await api.patch<Epic>(`/api/epics/${d.id}`, body) : await api.post<Epic>("/api/epics", body);
       onClose(epic);
     } finally {
@@ -91,16 +89,6 @@ export function EpicForm({ draft, onClose }: { draft: Draft; onClose: (saved?: E
             <input type="color" value={d.color} onChange={(e) => setD({ ...d, color: e.target.value })} className="size-7 rounded border bg-transparent" aria-label="Özel renk" />
           </div>
         </div>
-        {state.uiFeatures.work && (
-          <label className="flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5">
-            <Briefcase className="size-4 text-muted-foreground" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium">İş projesi</span>
-              <span className="block text-xs text-muted-foreground">İş sayfasında görünür; görevleri iş görevi olur.</span>
-            </span>
-            <Switch checked={!!d.isWork} onCheckedChange={(isWork) => setD({ ...d, isWork })} />
-          </label>
-        )}
       </div>
       <DialogFooter className="border-t p-4">
         <Button type="button" variant="ghost" onClick={() => onClose()}>
@@ -197,7 +185,7 @@ function EpicBody({ epic, onClose }: { epic: EpicSummary; onClose: () => void })
       </div>
       <ProgressBar e={epic} />
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={() => openNew({ epicId: epic.id, ...(epic.isWork ? { isWork: true } : {}) })}>
+        <Button size="sm" onClick={() => openNew({ epicId: epic.id })}>
           <Plus className="size-4" /> Yeni görev
         </Button>
         <Popover
@@ -284,7 +272,7 @@ function EpicBody({ epic, onClose }: { epic: EpicSummary; onClose: () => void })
         <DialogContent className="gap-0 p-0 sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
           {editing && (
             <EpicForm
-              draft={{ id: epic.id, title: epic.title, description: epic.description, color: epic.color, isWork: epic.isWork }}
+              draft={{ id: epic.id, title: epic.title, description: epic.description, color: epic.color }}
               onClose={() => setEditing(false)}
             />
           )}

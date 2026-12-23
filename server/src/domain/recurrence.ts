@@ -62,8 +62,8 @@ export function generateOccurrences(db: DB, sprintId: number, fromDate = "0000-0
   tx(db, () => {
     const insert = db.prepare(
       `INSERT INTO tasks (title, description, category_id, sprint_id, points, date, start_time, end_time,
-         recurring_rule_id, occurrence_date, created_by, created_at, updated_at, unplanned_at, priority, is_work)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, ?)
+         recurring_rule_id, occurrence_date, created_by, created_at, updated_at, unplanned_at, priority)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 1)
        ON CONFLICT DO NOTHING`,
     );
     const assign = db.prepare("INSERT INTO task_assignees (task_id, user_id) VALUES (?, ?)");
@@ -93,7 +93,6 @@ export function generateOccurrences(db: DB, sprintId: number, fromDate = "0000-0
           now,
           now,
           sprint.status === "active" ? now : null, // a rule added mid-sprint is unplanned work
-          rule.isWork ? 1 : 0,
         );
         if (res.changes > 0) {
           const id = Number(res.lastInsertRowid);
@@ -139,11 +138,10 @@ export function syncFutureOccurrences(
         continue;
       }
       if (flex) {
-        db.prepare("UPDATE tasks SET title = ?, description = ?, category_id = ?, is_work = ?, updated_at = ? WHERE id = ?").run(
+        db.prepare("UPDATE tasks SET title = ?, description = ?, category_id = ?, updated_at = ? WHERE id = ?").run(
           rule.title,
           rule.description,
           rule.categoryId,
-          rule.isWork ? 1 : 0,
           nowIso(),
           r.id,
         );
@@ -153,18 +151,9 @@ export function syncFutureOccurrences(
         continue;
       }
       db.prepare(
-        `UPDATE tasks SET title = ?, description = ?, category_id = ?, is_work = ?, start_time = ?, end_time = ?, updated_at = ?
+        `UPDATE tasks SET title = ?, description = ?, category_id = ?, start_time = ?, end_time = ?, updated_at = ?
          WHERE id = ?`,
-      ).run(
-        rule.title,
-        rule.description,
-        rule.categoryId,
-        rule.isWork ? 1 : 0,
-        rule.startTime,
-        rule.startTime ? rule.endTime : null,
-        nowIso(),
-        r.id,
-      );
+      ).run(rule.title, rule.description, rule.categoryId, rule.startTime, rule.startTime ? rule.endTime : null, nowIso(), r.id);
       db.prepare(
         "UPDATE calendar_items SET start_time = ?, end_time = ? WHERE status = 'planned' AND id IN (SELECT item_id FROM task_blocks WHERE task_id = ?)",
       ).run(
