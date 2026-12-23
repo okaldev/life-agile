@@ -174,18 +174,68 @@ function Column({ kind, sprintId, items }: { kind: RetroKind; sprintId: number; 
   );
 }
 
+function PrevActionCard({ item }: { item: RetroItem }) {
+  const { state } = useStore();
+  const mark = usePartnerMark(`retro:${item.id}`);
+  return (
+    <div
+      {...hoverProps(`retro:${item.id}`)}
+      className={cn("relative flex items-start gap-2 rounded-md bg-muted/60 p-2 text-sm", mark && "ring-2")}
+      style={markStyle(mark)}
+    >
+      <PartnerTag mark={mark} />
+      <UserAvatar user={state.users.find((u) => u.id === item.userId)} className="size-5" />
+      <div className="min-w-0 flex-1">
+        <p className="break-words whitespace-pre-wrap">{item.text}</p>
+        {item.taskId ? <ActionTask item={item} /> : <span className="text-[11px] text-muted-foreground">göreve çevrilmedi</span>}
+      </div>
+    </div>
+  );
+}
+
 export function RetroStep() {
   const { state } = useStore();
   const active = state.activeSprint!;
-  const items = useRetro(active.id);
+  const [person, setPerson] = useState<number | null>(null);
+  const allItems = useRetro(active.id);
+  const items = person == null ? allItems : allItems.filter((i) => i.userId === person);
   const all = useSprintStats();
-  const report = useSprintReport(active.id);
+  const report = useSprintReport(active.id, person);
   const [showData, setShowData] = useState(true);
   // The actions of the previous retro, to check them now.
   const prev = all.filter((s) => s.sprint.status === "closed").at(-1);
-  const prevActions = useRetro(prev?.sprint.id).filter((i) => i.kind === "try");
+  const allPrevActions = useRetro(prev?.sprint.id).filter((i) => i.kind === "try");
+  const prevActions = person == null ? allPrevActions : allPrevActions.filter((i) => i.userId === person);
   return (
     <div className="space-y-5">
+      {state.users.length > 1 && (
+        <div className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setPerson(null)}
+            className={cn(
+              "h-7 rounded-md px-3 transition-colors",
+              person === null ? "bg-background font-medium shadow-xs" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            Tümü
+          </button>
+          {state.users.map((u) => (
+            <button
+              key={u.id}
+              type="button"
+              onClick={() => setPerson(u.id)}
+              className={cn(
+                "flex h-7 items-center gap-1.5 rounded-md px-2.5 transition-colors",
+                person === u.id ? "bg-background font-medium shadow-xs" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <UserAvatar user={u} className="size-4" />
+              {u.name}
+            </button>
+          ))}
+        </div>
+      )}
       {/* The closing sprint's data, so the talk is based on numbers. It folds away to give room to the notes. */}
       <section className="rounded-lg border">
         <button
@@ -209,13 +259,7 @@ export function RetroStep() {
           <h3 className="text-sm font-medium">Geçen retronun aksiyonları · Sprint {prev.sprint.number}</h3>
           <div className="grid gap-2 sm:grid-cols-2">
             {prevActions.map((i) => (
-              <div key={i.id} className="flex items-start gap-2 rounded-md bg-muted/60 p-2 text-sm">
-                <UserAvatar user={state.users.find((u) => u.id === i.userId)} className="size-5" />
-                <div className="min-w-0 flex-1">
-                  <p className="break-words whitespace-pre-wrap">{i.text}</p>
-                  {i.taskId ? <ActionTask item={i} /> : <span className="text-[11px] text-muted-foreground">göreve çevrilmedi</span>}
-                </div>
-              </div>
+              <PrevActionCard key={i.id} item={i} />
             ))}
           </div>
         </section>

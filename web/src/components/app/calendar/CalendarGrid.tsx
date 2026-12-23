@@ -656,7 +656,7 @@ export function CalendarGrid({
   const draggedKey = drag && drag.kind !== "create" ? drag.item.key : null;
 
   return (
-    <div ref={scrollRef} className={cn("thin-scroll min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg border", className)}>
+    <div ref={scrollRef} className={cn("thin-scroll min-w-0 flex-1 overflow-auto rounded-lg border md:overscroll-contain", className)}>
       <div className={cn(multiDay && "min-w-[44rem] md:min-w-0")}>
         {/* Day headers + all-day row (drop target for converting timed items to all-day). */}
         <div
@@ -751,7 +751,7 @@ export function CalendarGrid({
         </div>
 
         {/* Hour grid — no touch-pan-y so horizontal swipe works on phones when 7 days overflow. */}
-        <div className="flex">
+        <div className="flex pt-1.5">
           <div className="relative w-11 shrink-0 border-r" style={{ height: gridH }}>
             {Array.from({ length: END_H - START_H }, (_, h) => {
               const hour = START_H + h;
@@ -759,7 +759,8 @@ export function CalendarGrid({
                 <span
                   key={h}
                   className={cn(
-                    "absolute right-1 -translate-y-1/2 text-[10px] tabular-nums",
+                    "absolute right-1 text-[10px] tabular-nums",
+                    h === 0 ? "translate-y-0" : "-translate-y-1/2",
                     hour === 24 ? "font-medium text-foreground/80" : "text-muted-foreground",
                   )}
                   style={{ top: h * hourPx }}

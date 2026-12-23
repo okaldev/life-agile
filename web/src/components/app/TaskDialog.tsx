@@ -1,8 +1,8 @@
 // Task dialog: new-task form and the read-first task view (TaskView.tsx).
 import type { Task } from "@shared/types.ts";
 import { Layers3 } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { createCategory, spLabel, SuggestLine, useSuggestion } from "./Suggest";
+import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createCategory, spLabel, SuggestLine, useSuggestion, type Chip } from "./Suggest";
 import { WhenProp } from "./ItemFields";
 import { Button } from "@/components/ui/button";
 import { EventForm, type EventDraft } from "./calendar/EventDialog";
@@ -86,7 +86,7 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
   const [title, setTitle] = useState(draft.title ?? "");
   const [busy, setBusy] = useState(false);
   const set = (p: TaskDraft) => setTask((t) => ({ ...t, ...p }));
-  const sug = useAutoFill(title, task, set, draft);
+  const sug = useSuggestion(title, task.description ?? "", null);
   const f = taskFields(
     {
       assigneeIds: task.assigneeIds ?? [],
@@ -97,12 +97,35 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
       priority: task.priority ?? 1,
       dueDate: task.dueDate ?? null,
     },
-    (p) => {
-      sug.touch(p);
-      set(p as TaskDraft);
-    },
+    (p) => set(p as TaskDraft),
     state,
   );
+  const sugChips: Chip[] = [];
+  if (sug) {
+    if (task.categoryId == null && sug.categoryId != null) {
+      const c = state.categories.find((x) => x.id === sug.categoryId);
+      if (c) sugChips.push({ key: "cat", label: c.name, onClick: () => set({ categoryId: c.id }) });
+    }
+    if (task.categoryId == null && sug.newCategory) {
+      const name = sug.newCategory;
+      sugChips.push({
+        key: "new",
+        label: name,
+        isNew: true,
+        onClick: async () => {
+          const id = await createCategory(name);
+          if (id) set({ categoryId: id });
+        },
+      });
+    }
+    if (task.sp == null && sug.sp != null) {
+      sugChips.push({ key: "sp", label: spLabel(sug.sp), onClick: () => set({ sp: sug.sp }) });
+    }
+    if (task.epicId == null && sug.epicId != null) {
+      const ep = state.epics.find((x) => x.id === sug.epicId);
+      if (ep) sugChips.push({ key: "epic", label: `Epik: ${ep.title}`, onClick: () => set({ epicId: ep.id }) });
+    }
+  }
   const selectedGroup = state.groups.find((g) => g.id === (task.groupId ?? state.activeGroupId)) ?? state.groups[0] ?? null;
   const sameGroup = !selectedGroup || selectedGroup.id === state.activeGroupId;
   const sprintOptions = [
@@ -170,31 +193,7 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
             onSelect={(groupId) => set({ groupId, ...(groupId !== state.activeGroupId ? { sprintId: null } : {}) })}
           />
         </div>
-        <SuggestLine
-          applied={[
-            ...(sug.filled.categoryId ? [state.categories.find((c) => c.id === task.categoryId)?.name ?? ""] : []),
-            ...(sug.filled.sp && task.sp != null ? [spLabel(task.sp)] : []),
-          ].filter(Boolean)}
-          chips={
-            sug.newCategory
-              ? [
-                  {
-                    key: "new",
-                    label: sug.newCategory,
-                    isNew: true,
-                    onClick: async () => {
-                      const id = await createCategory(sug.newCategory!);
-                      if (id) {
-                        sug.touch({ categoryId: id });
-                        set({ categoryId: id });
-                      }
-                    },
-                  },
-                ]
-              : []
-          }
-          basedOn={sug.basedOn}
-        />
+        <SuggestLine chips={sugChips} basedOn={sugChips.length > 0 ? (sug?.basedOn ?? []) : []} />
         <Textarea
           placeholder="Açıklama ekle…"
           rows={2}
@@ -219,49 +218,4 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
 function ScheduleBadge({ task, onChange }: { task: TaskDraft; onChange: (patch: TaskDraft) => void }) {
   const value = { date: task.date ?? null, endDate: task.endDate ?? null, startTime: task.startTime ?? null, endTime: task.endTime ?? null };
   return <WhenProp value={value} onChange={(p) => onChange(p)} clearable />;
-}
-
-/**
- * New-task form: the suggestion fills a field only when it is empty and the user has not picked a value in this form;
- * a later suggestion may replace an earlier one (openwiki/suggest.md).
- */
-function useAutoFill(title: string, task: TaskDraft, set: (p: TaskDraft) => void, draft: TaskDraft) {
-  const touched = useRef(new Set<string>([...(draft.categoryId != null ? ["categoryId"] : []), ...(draft.sp != null ? ["sp"] : [])]));
-  const [filled, setFilled] = useState<{ categoryId: boolean; sp: boolean }>({ categoryId: false, sp: false });
-  const s = useSuggestion(title, task.description ?? "", null);
-  const taskRef = useRef(task);
-  taskRef.current = task;
-  const filledRef = useRef(filled);
-  filledRef.current = filled;
-
-  useEffect(() => {
-    if (!s) return;
-    const t = taskRef.current;
-    const was = filledRef.current;
-    const patch: TaskDraft = {};
-    const next = { ...was };
-    if (!touched.current.has("categoryId") && (t.categoryId == null || was.categoryId)) {
-      patch.categoryId = s.categoryId;
-      next.categoryId = s.categoryId != null;
-    }
-    if (!touched.current.has("sp") && (t.sp == null || was.sp)) {
-      patch.sp = s.sp;
-      next.sp = s.sp != null;
-    }
-    setFilled(next);
-    if (Object.keys(patch).length) set(patch);
-  }, [s]);
-
-  /** The user picked a value: never overwrite it, and drop its ✨ mark. */
-  const touch = (p: TaskDraft) => {
-    for (const k of ["categoryId", "sp"] as const) {
-      if (k in p) {
-        touched.current.add(k);
-        setFilled((f) => ({ ...f, [k]: false }));
-      }
-    }
-  };
-  // A new category is offered only while the category is free for the suggestion.
-  const newCategory = s?.newCategory && !touched.current.has("categoryId") && !filled.categoryId ? s.newCategory : null;
-  return { filled, basedOn: s?.basedOn ?? [], newCategory, touch };
 }

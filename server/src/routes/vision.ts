@@ -28,6 +28,7 @@ function mapItem(r: Row): VisionItem {
     color: r.color ?? "",
     imageUrl: r.image_id != null ? `/api/vision/images/${r.image_id}` : null,
     epicId: r.epic_id ?? null,
+    createdBy: r.created_by ?? null,
     updatedAt: r.updated_at,
   };
 }

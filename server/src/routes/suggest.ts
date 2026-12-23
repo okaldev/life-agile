@@ -51,6 +51,47 @@ function cacheKey(db: DB, title: string, description: string, taskId: number | n
   return createHash("sha1").update(`${taskId ?? ""}|${words}|${data.v}`).digest("hex");
 }
 
+/** Suggests the best-matching open epic for a task by stem overlap against open epics and their tasks. */
+function suggestEpicId(db: DB, title: string, description: string, groupId: number, excludeId: number | null): number | null {
+  const qStems = new Set(stems(`${title} ${description}`));
+  if (qStems.size === 0) return null;
+  const epics = db
+    .prepare("SELECT id, title, description FROM epics WHERE status = 'open' AND (group_id = ? OR group_id IS NULL)")
+    .all(groupId) as { id: number; title: string; description: string }[];
+  if (epics.length === 0) return null;
+
+  const scores = new Map<number, number>();
+  for (const ep of epics) {
+    const eStems = new Set(stems(`${ep.title} ${ep.description ?? ""}`));
+    let hits = 0;
+    for (const w of qStems) if (eStems.has(w)) hits++;
+    if (hits > 0) scores.set(ep.id, (scores.get(ep.id) ?? 0) + hits * 2);
+  }
+
+  const epicIds = epics.map((e) => e.id);
+  const ph = epicIds.map(() => "?").join(",");
+  const epicTasks = db
+    .prepare(`SELECT epic_id, title, description FROM tasks WHERE cancelled_at IS NULL AND epic_id IN (${ph}) AND id != ? ORDER BY id DESC LIMIT 300`)
+    .all(...epicIds, excludeId ?? 0) as { epic_id: number; title: string; description: string }[];
+
+  for (const t of epicTasks) {
+    const tStems = new Set(stems(`${t.title} ${t.description ?? ""}`));
+    let hits = 0;
+    for (const w of qStems) if (tStems.has(w)) hits++;
+    if (hits > 0) scores.set(t.epic_id, (scores.get(t.epic_id) ?? 0) + hits / Math.max(1, Math.sqrt(tStems.size)));
+  }
+
+  let bestId: number | null = null;
+  let bestScore = 0;
+  for (const [id, sc] of scores) {
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestId = id;
+    }
+  }
+  return bestScore >= 0.8 ? bestId : null;
+}
+
 export function suggestRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   const cache = new Map<string, { at: number; value: Suggestion }>();
@@ -72,14 +113,17 @@ export function suggestRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     // An existing task (task view) must not be its own example.
     const taskId = v.int(b.taskId ?? null, "taskId", 1, 1e9);
     if (words(`${title} ${description}`).length === 0) return c.json(EMPTY);
+    const gid = c.get("groupId");
     const categories = listCategories(db);
-    const local = suggestLocal(title, description, history(db, taskId), categories);
+    const epicId = suggestEpicId(db, title, description, gid, taskId);
+    const withEpic = (s: Suggestion): Suggestion => (epicId != null && s.epicId == null ? { ...s, epicId, source: s.source === "none" ? "local" : s.source } : s);
+    const local = withEpic(suggestLocal(title, description, history(db, taskId), categories));
     const embedModel = activeEmbedModel(cfg);
     if (!provider || !embedModel) return c.json(local);
 
     const key = cacheKey(db, title, description, taskId);
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) return c.json(hit.value);
+    if (hit && Date.now() - hit.at < CACHE_MS) return c.json(withEpic(hit.value));
 
     // Catch up on new or edited tasks in the background (no wait).
     void syncEmbeddings(db, cfg, 200).catch(() => {});
@@ -91,8 +135,8 @@ export function suggestRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const same = near[0];
     if (same && same.score >= SAME_TASK) {
       const cat = categories.find((x) => x.id === same.categoryId && !x.archived);
-      if (cat || same.sp != null)
-        return c.json(remember(key, { categoryId: cat?.id ?? null, newCategory: null, sp: same.sp, source: "history", basedOn: [same.title] }));
+      if (cat || same.sp != null || epicId != null)
+        return c.json(remember(key, { categoryId: cat?.id ?? null, newCategory: null, sp: same.sp, epicId, source: "history", basedOn: [same.title] }));
     }
     // 3. The AI model picks from the existing lists (Premium only; non-premium users get free vector + local suggestions).
     if (!isPremiumEmail(cfg, c.get("user").email)) return c.json(local);
@@ -106,7 +150,7 @@ export function suggestRoutes(db: DB, cfg: Config): Hono<AppEnv> {
         ? await suggestOpenRouter(cfg.openrouterApiKey, cfg.openrouterModel, title, description, categories, examples)
         : await suggestGemini(cfg.geminiApiKey, cfg.geminiModel, title, description, categories, examples);
     // Only remote AI answers are kept; a fallback is tried again next time.
-    return c.json(remote ? remember(key, remote) : local);
+    return c.json(remote ? remember(key, withEpic(remote)) : local);
   });
 
   /** New categories that would group several existing tasks. Needs Premium + OpenRouter or Gemini. */

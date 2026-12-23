@@ -80,7 +80,7 @@ function EstimateRow({ task }: { task: Task }) {
     <div
       {...hoverProps(`task:${task.id}`)}
       className={cn(
-        "relative flex flex-col gap-2 rounded-lg border bg-card py-3 pr-3 pl-4 sm:flex-row sm:items-center",
+        "relative flex flex-col gap-2 rounded-lg border bg-card py-3 pr-3 pl-4 @xl:flex-row @xl:items-center",
         task.sp == null && "border-dashed",
         mark && "ring-2",
       )}
@@ -89,15 +89,17 @@ function EstimateRow({ task }: { task: Task }) {
       <OwnerStrip ids={task.assigneeIds} />
       <PartnerTag mark={mark} />
       <button className="flex min-w-0 flex-1 flex-col items-start gap-1 text-left" onClick={() => openTask(task.id)}>
-        <span className="flex w-full items-center gap-2">
+        <span className="flex w-full min-w-0 items-center gap-2">
           <CategoryDot category={category} />
-          <span className="text-sm">{task.title}</span>
-          <OwnerChip ids={task.assigneeIds} className="ml-auto sm:ml-2" />
+          <span className="min-w-0 flex-1 truncate text-sm">{task.title}</span>
+          <OwnerChip ids={task.assigneeIds} className="shrink-0" />
         </span>
         {task.description && <span className="line-clamp-2 text-xs text-muted-foreground">{task.description}</span>}
         <TaskMeta task={task} />
       </button>
-      <SpPicker value={task.sp} onChange={(sp) => void patchTask(task.id, { sp })} />
+      <div className="shrink-0">
+        <SpPicker value={task.sp} onChange={(sp) => void patchTask(task.id, { sp })} />
+      </div>
     </div>
   );
 }
@@ -111,20 +113,22 @@ function RecurringRow({ ruleId, tasks }: { ruleId: number; tasks: Task[] }) {
   return (
     <div
       {...hoverProps(`rule:${ruleId}`)}
-      className={cn("relative flex flex-col gap-2 rounded-lg border border-dashed bg-card py-3 pr-3 pl-4 sm:flex-row sm:items-center", mark && "ring-2")}
+      className={cn("relative flex flex-col gap-2 rounded-lg border border-dashed bg-card py-3 pr-3 pl-4 @xl:flex-row @xl:items-center", mark && "ring-2")}
       style={markStyle(mark)}
     >
       <OwnerStrip ids={tasks[0]?.assigneeIds ?? []} />
       <PartnerTag mark={mark} />
-      <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-        <Repeat className="size-3.5 text-muted-foreground" />
-        <span>{rule?.title ?? tasks[0]?.title}</span>
-        <span className="text-xs text-muted-foreground">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        <Repeat className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate">{rule?.title ?? tasks[0]?.title}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">
           {tasks.length}× · toplam {fmtSp((sp ?? 0) * tasks.length)} Efor
         </span>
-        <OwnerChip ids={tasks[0]?.assigneeIds ?? []} className="ml-auto sm:ml-2" />
+        <OwnerChip ids={tasks[0]?.assigneeIds ?? []} className="ml-auto shrink-0 @xl:ml-1" />
       </div>
-      <SpPicker value={sp} onChange={set} />
+      <div className="shrink-0">
+        <SpPicker value={sp} onChange={set} />
+      </div>
     </div>
   );
 }
@@ -229,45 +233,47 @@ export function EstimationStep() {
   useEffect(() => () => focusTask("planning", null), []);
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-      <div className="space-y-4">
-        <section className="space-y-2">
-          <h3 className="flex items-center gap-2 font-medium">
-            Görevler{" "}
-            {missing > 0 && (
-              <span className="flex items-center gap-1 text-xs font-normal text-amber-600">
-                <TriangleAlert className="size-3.5" /> {missing} görev puansız
-              </span>
-            )}
-          </h3>
-          {normal.length === 0 && <p className="text-sm text-muted-foreground">Grooming'de görev seçilmedi.</p>}
-          {normal.map((t) => (
-            <EstimateRow key={t.id} task={t} />
-          ))}
-        </section>
-        {byRule.length > 0 && (
+    <div className="@container">
+      <div className="grid gap-4 @4xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="@container min-w-0 space-y-4">
           <section className="space-y-2">
-            <h3 className="font-medium">Tekrarlayanlar</h3>
-            <p className="text-xs text-muted-foreground">Puan geçen haftadan gelir. Değişiklik haftanın tüm tekrarlarına uygulanır.</p>
-            {byRule.map(([ruleId, tasks]) => (
-              <RecurringRow key={ruleId} ruleId={ruleId} tasks={tasks} />
+            <h3 className="flex items-center gap-2 font-medium">
+              Görevler{" "}
+              {missing > 0 && (
+                <span className="flex items-center gap-1 text-xs font-normal text-amber-600">
+                  <TriangleAlert className="size-3.5" /> {missing} görev puansız
+                </span>
+              )}
+            </h3>
+            {normal.length === 0 && <p className="text-sm text-muted-foreground">Grooming'de görev seçilmedi.</p>}
+            {normal.map((t) => (
+              <EstimateRow key={t.id} task={t} />
             ))}
           </section>
-        )}
+          {byRule.length > 0 && (
+            <section className="space-y-2">
+              <h3 className="font-medium">Tekrarlayanlar</h3>
+              <p className="text-xs text-muted-foreground">Puan geçen haftadan gelir. Değişiklik haftanın tüm tekrarlarına uygulanır.</p>
+              {byRule.map(([ruleId, tasks]) => (
+                <RecurringRow key={ruleId} ruleId={ruleId} tasks={tasks} />
+              ))}
+            </section>
+          )}
+        </div>
+        <aside className="min-w-0 space-y-4 @4xl:sticky @4xl:top-16 @4xl:self-start">
+          <section className="space-y-3 rounded-lg border p-3">
+            <h3 className="font-medium">Planlanan Efor / hedef</h3>
+            <GoalEditor sprint={planned} />
+            <div className="[&>div]:grid-cols-1">
+              <SpProgress sprint={planned} tasks={sprintTasks} mode="planned" />
+            </div>
+          </section>
+          <CapacityPanel sprint={planned} />
+          <Button className="w-full" onClick={() => void goStep("start")}>
+            Özete geç <ArrowRight className="size-4" />
+          </Button>
+        </aside>
       </div>
-      <aside className="space-y-4 lg:sticky lg:top-16 lg:self-start">
-        <section className="space-y-3 rounded-lg border p-3">
-          <h3 className="font-medium">Planlanan Efor / hedef</h3>
-          <GoalEditor sprint={planned} />
-          <div className="[&>div]:grid-cols-1">
-            <SpProgress sprint={planned} tasks={sprintTasks} mode="planned" />
-          </div>
-        </section>
-        <CapacityPanel sprint={planned} />
-        <Button className="w-full" onClick={() => void goStep("start")}>
-          Özete geç <ArrowRight className="size-4" />
-        </Button>
-      </aside>
     </div>
   );
 }

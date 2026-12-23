@@ -89,7 +89,7 @@ export function GroupTabs({ group, page }: { group: TabGroup; page: string }) {
   const { state } = useStore();
   const planning = !!state.plannedSprint?.planningStep;
   return (
-    <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] sm:gap-2">
+    <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] sm:gap-2">
       <nav className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5" aria-label="Görünümler">
         {TAB_GROUPS[group].map((v) => (
           <a

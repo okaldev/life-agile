@@ -534,7 +534,11 @@ export interface SprintReport {
   stats: SprintStats;
   burndown: Metrics["burndown"];
   /** Tasks not done (not recurring): they go back to the backlog at close. */
-  open: { count: number; sp: number; tasks: { id: number; title: string; sp: number | null; assigneeIds: number[] }[] };
+  open: {
+    count: number;
+    sp: number;
+    tasks: { id: number; title: string; sp: number | null; status: TaskStatus; categoryId: number | null; assigneeIds: number[] }[];
+  };
   /** Parts, events and habit logs marked missed in the sprint dates. */
   missed: { id: number; type: "part" | "event" | "habit"; title: string; date: string; userIds: number[] }[];
   /** Aggregated missed counts and SP by kind and task category. */
@@ -586,6 +590,7 @@ export interface VisionItem {
   color: string;
   imageUrl: string | null;
   epicId: number | null;
+  createdBy: number | null;
   updatedAt: string;
 }
 

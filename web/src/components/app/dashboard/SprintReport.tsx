@@ -78,25 +78,35 @@ function HoverRow({ hoverKey, className, children }: { hoverKey: string; classNa
   );
 }
 
+function HoverBlock({ hoverKey, className, children }: { hoverKey: string; className?: string; children: React.ReactNode }) {
+  const mark = usePartnerMark(hoverKey);
+  return (
+    <div {...hoverProps(hoverKey)} className={cn("relative rounded-md", mark && "ring-2", className)} style={markStyle(mark)}>
+      <PartnerTag mark={mark} />
+      {children}
+    </div>
+  );
+}
+
 export function SprintReport({ report: r, className, hideOpen = false }: { report: Report; className?: string; hideOpen?: boolean }) {
   const { state } = useStore();
-  const { openTask } = useTaskDialog();
   const s = r.stats;
   const sid = s.sprint.id;
+  const visibleUsers = s.perUser.filter((p) => state.users.some((u) => u.id === p.userId));
   const max = Math.max(1, ...(["task", "event", "habit"] as SpSource[]).map((k) => s.bySource[k].planned), s.badHabitSp);
   const burn = r.burndown.map((b) => ({ ...b, name: fmt(b.date, "EEE") }));
   const burnMark = usePartnerMark(`report:${sid}:burndown`);
   return (
     <div className={cn("space-y-4", className)}>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        {s.perUser.map((p) => {
-          const u = state.users.find((x) => x.id === p.userId);
+        {visibleUsers.map((p) => {
+          const u = state.users.find((x) => x.id === p.userId)!;
           const hit = p.targetSp > 0 && p.doneSp >= p.targetSp;
           return (
             <Box
               key={p.userId}
               hoverKey={`report:${sid}:user:${p.userId}`}
-              label={u?.name ?? ""}
+              label={u.name}
               value={
                 <>
                   {fmtSp(p.doneSp)}
@@ -134,17 +144,18 @@ export function SprintReport({ report: r, className, hideOpen = false }: { repor
             hoverKey={`report:${sid}:focus`}
             label="Odak süresi"
             value={durationLabel(
-              r.focus.users.filter((f) => s.perUser.some((p) => p.userId === f.userId) || s.perUser.length === 0).reduce((sum, f) => sum + (f.workMs ?? 0), 0),
+              r.focus.users.filter((f) => visibleUsers.some((p) => p.userId === f.userId) || visibleUsers.length === 0).reduce((sum, f) => sum + (f.workMs ?? 0), 0),
             )}
             sub={
               <span className="block space-y-0.5">
                 {r.focus.users
-                  .filter((f) => s.perUser.some((p) => p.userId === f.userId))
+                  .filter((f) => visibleUsers.some((p) => p.userId === f.userId))
                   .map((f) => {
                     const u = state.users.find((x) => x.id === f.userId);
+                    if (!u) return null;
                     return (
                       <span key={f.userId} className="block">
-                        {u?.name}:{" "}
+                        {u.name}:{" "}
                         {`${durationLabel(f.workMs ?? 0)}${f.spPerHour !== null ? ` · ${String(f.spPerHour).replace(".", ",")} Efor/sa` : ""}`}
                       </span>
                     );
@@ -197,15 +208,15 @@ export function SprintReport({ report: r, className, hideOpen = false }: { repor
               </div>
             )}
           </div>
-          {s.perUser.length > 1 && (
+          {visibleUsers.length > 1 && (
             <div className="space-y-1 border-t pt-2 text-xs text-muted-foreground">
-              {s.perUser.map((p) => {
-                const u = state.users.find((x) => x.id === p.userId);
+              {visibleUsers.map((p) => {
+                const u = state.users.find((x) => x.id === p.userId)!;
                 return (
-                  <p key={p.userId} className="flex items-center gap-1.5">
+                  <HoverBlock key={p.userId} hoverKey={`report:${sid}:userSource:${p.userId}`} className="flex items-center gap-1.5 px-1 py-0.5 -mx-1">
                     <UserAvatar user={u} className="size-4" />
-                    {u?.name}: görev {fmtSp(p.bySource.task.done)} · etkinlik {fmtSp(p.bySource.event.done)} · alışkanlık {fmtSp(p.bySource.habit.done)} Efor
-                  </p>
+                    {u.name}: görev {fmtSp(p.bySource.task.done)} · etkinlik {fmtSp(p.bySource.event.done)} · alışkanlık {fmtSp(p.bySource.habit.done)} Efor
+                  </HoverBlock>
                 );
               })}
             </div>
@@ -215,24 +226,17 @@ export function SprintReport({ report: r, className, hideOpen = false }: { repor
 
       <div className={cn("grid gap-4", hideOpen ? "lg:grid-cols-2" : "lg:grid-cols-3")}>
         {!hideOpen && (
-          <Panel title="Açık kalan işler" hint="Bitmeyen görevler (tekrarlayanlar hariç).">
-            {r.open.tasks.length === 0 && <p className="text-sm text-muted-foreground">Açık iş yok.</p>}
-            <ul className="space-y-1">
-              {r.open.tasks.map((t) => (
-                <HoverRow key={t.id} hoverKey={`task:${t.id}`}>
-                  <button className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm hover:bg-accent" onClick={() => openTask(t.id)}>
-                    <Assignees ids={t.assigneeIds} className="[&>*]:size-4 [&>*]:text-[8px]" />
-                    <span className="min-w-0 flex-1 truncate">{t.title}</span>
-                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{t.sp == null ? "puansız" : `${fmtSp(t.sp)} Efor`}</span>
-                  </button>
-                </HoverRow>
-              ))}
-            </ul>
+          <Panel title="Açık kalan işler" hint="Bitmeyen görevlerin istatistik özeti (tekrarlayanlar hariç).">
+            {r.open.tasks.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Açık iş yok.</p>
+            ) : (
+              <OpenSummaryView sid={sid} open={r.open} />
+            )}
           </Panel>
         )}
         <Panel title="Kaçanlar" hint="Yapılmadı işaretlenen işlerin tür, kategori ve Efor özeti.">
           {r.missedSummary.totalCount === 0 && <p className="text-sm text-muted-foreground">Kaçan yok.</p>}
-          {r.missedSummary.totalCount > 0 && <MissedSummaryView summary={r.missedSummary} />}
+          {r.missedSummary.totalCount > 0 && <MissedSummaryView sid={sid} summary={r.missedSummary} />}
           {r.unmarked > 0 && (
             <p className="flex items-center gap-1.5 text-xs text-amber-600">
               <TriangleAlert className="size-3.5" /> {r.unmarked} geçmiş madde işaretlenmedi
@@ -269,15 +273,138 @@ const MISSED_KIND_META: Record<MissedKind, { label: string; unit: string; color:
   event: { label: "Etkinlikler", unit: "etkinlik", color: SOURCE_COLOR.event },
 };
 
-function MissedSummaryView({ summary }: { summary: MissedSummary }) {
+function OpenSummaryView({ sid, open }: { sid: number; open: Report["open"] }) {
   const { state } = useStore();
+  const { openTask } = useTaskDialog();
+  const [expanded, setExpanded] = useState(false);
+
+  const inProgressCount = open.tasks.filter((t) => t.status === "in_progress").length;
+
+  // Group open tasks by resolved category (merging unknown/null into one "Kategorisiz" bucket).
+  const catMap = new Map<number | null, { categoryId: number | null; count: number; sp: number }>();
+  for (const t of open.tasks) {
+    const cat = state.categories.find((c) => c.id === t.categoryId);
+    const key = cat ? cat.id : null;
+    const row = catMap.get(key) ?? { categoryId: key, count: 0, sp: 0 };
+    row.count += 1;
+    row.sp += t.sp ?? 0;
+    catMap.set(key, row);
+  }
+  const byCategory = [...catMap.values()].sort((a, b) => b.count - a.count || b.sp - a.sp);
+  const maxCat = Math.max(1, ...byCategory.map((c) => c.count));
+
+  // Group open tasks by known person when multiple users exist.
+  const byUser = state.users
+    .map((u) => {
+      const list = open.tasks.filter((t) => t.assigneeIds.includes(u.id));
+      return { user: u, count: list.length, sp: list.reduce((sum, t) => sum + (t.sp ?? 0), 0) };
+    })
+    .filter((r) => r.count > 0);
+
+  return (
+    <div className="space-y-4">
+      <HoverBlock hoverKey={`report:${sid}:openSummary`} className="grid grid-cols-3 gap-2 rounded-md bg-muted/50 p-2.5 text-center tabular-nums">
+        <div>
+          <p className="text-base font-semibold text-amber-600 dark:text-amber-400">{open.count}</p>
+          <p className="text-[11px] text-muted-foreground">Açık görev</p>
+        </div>
+        <div>
+          <p className="text-base font-semibold">{fmtSp(open.sp)} Efor</p>
+          <p className="text-[11px] text-muted-foreground">Kalan puan</p>
+        </div>
+        <div>
+          <p className="text-base font-semibold">{inProgressCount}</p>
+          <p className="text-[11px] text-muted-foreground">Devam eden</p>
+        </div>
+      </HoverBlock>
+
+      {byCategory.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-muted-foreground">Kategoriye göre</p>
+          {byCategory.map((row) => {
+            const cat = state.categories.find((c) => c.id === row.categoryId);
+            return (
+              <HoverBlock key={row.categoryId ?? 0} hoverKey={`report:${sid}:openCat:${row.categoryId ?? 0}`} className="space-y-1 p-1 -m-1">
+                <div className="flex items-center gap-1.5 text-xs">
+                  <CategoryDot category={cat} />
+                  <span className="truncate">{cat?.name ?? "Kategorisiz"}</span>
+                  <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
+                    <b className="text-foreground">{row.count}</b> görev{row.sp > 0 ? ` · ${fmtSp(row.sp)} Efor` : ""}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${(row.count / maxCat) * 100}%`, backgroundColor: cat?.color ?? "var(--muted-foreground)" }}
+                  />
+                </div>
+              </HoverBlock>
+            );
+          })}
+        </div>
+      )}
+
+      {state.users.length > 1 && byUser.length > 0 && (
+        <div className="space-y-1.5 border-t pt-3">
+          <p className="text-xs font-medium text-muted-foreground">Kişiye göre</p>
+          {byUser.map(({ user, count, sp }) => (
+            <HoverBlock key={user.id} hoverKey={`report:${sid}:openUser:${user.id}`} className="flex items-center gap-2 px-1 py-0.5 -mx-1 text-xs">
+              <UserAvatar user={user} className="size-4" />
+              <span className="truncate">{user.name}</span>
+              <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
+                <b className="text-foreground">{count}</b> görev{sp > 0 ? ` · ${fmtSp(sp)} Efor` : ""}
+              </span>
+            </HoverBlock>
+          ))}
+        </div>
+      )}
+
+      <div className="border-t pt-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((x) => !x)}
+          className="text-xs text-muted-foreground hover:text-foreground"
+        >
+          {expanded ? "Listeyi gizle" : `Görevleri göster (${open.tasks.length})`}
+        </button>
+        {expanded && (
+          <ul className="mt-2 space-y-1">
+            {open.tasks.map((t) => (
+              <HoverRow key={t.id} hoverKey={`task:${t.id}`}>
+                <button className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-accent" onClick={() => openTask(t.id)}>
+                  <Assignees ids={t.assigneeIds} className="[&>*]:size-4 [&>*]:text-[8px]" />
+                  <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                  <span className="shrink-0 text-muted-foreground tabular-nums">{t.sp == null ? "puansız" : `${fmtSp(t.sp)} Efor`}</span>
+                </button>
+              </HoverRow>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MissedSummaryView({ sid, summary }: { sid: number; summary: MissedSummary }) {
+  const { state } = useStore();
+  // Merge categories whose categoryId does not exist in state.categories into one "Kategorisiz" bucket.
+  const mergedCatMap = new Map<number | null, { categoryId: number | null; items: number; sp: number }>();
+  for (const row of summary.byCategory) {
+    const cat = state.categories.find((c) => c.id === row.categoryId);
+    const key = cat ? cat.id : null;
+    const acc = mergedCatMap.get(key) ?? { categoryId: key, items: 0, sp: 0 };
+    acc.items += row.items;
+    acc.sp += row.sp;
+    mergedCatMap.set(key, acc);
+  }
+  const mergedCategories = [...mergedCatMap.values()].sort((a, b) => b.items - a.items || b.sp - a.sp);
   const maxKind = Math.max(1, ...summary.byKind.map((k) => k.count));
-  const maxCat = Math.max(1, ...summary.byCategory.map((c) => c.items));
+  const maxCat = Math.max(1, ...mergedCategories.map((c) => c.items));
   const taskItems = summary.byKind.filter((k) => k.kind === "task" || k.kind === "recurring").reduce((n, k) => n + k.items, 0);
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-3 gap-2 rounded-md bg-muted/50 p-2.5 text-center tabular-nums">
+      <HoverBlock hoverKey={`report:${sid}:missedSummary`} className="grid grid-cols-3 gap-2 rounded-md bg-muted/50 p-2.5 text-center tabular-nums">
         <div>
           <p className="text-base font-semibold text-red-600 dark:text-red-400">{summary.totalCount}</p>
           <p className="text-[11px] text-muted-foreground">Kaçan kayıt</p>
@@ -290,14 +417,14 @@ function MissedSummaryView({ summary }: { summary: MissedSummary }) {
           <p className="text-base font-semibold">{taskItems}</p>
           <p className="text-[11px] text-muted-foreground">Farklı görev</p>
         </div>
-      </div>
+      </HoverBlock>
 
       <div className="space-y-2">
         <p className="text-xs font-medium text-muted-foreground">Türe göre</p>
         {summary.byKind.map((row) => {
           const meta = MISSED_KIND_META[row.kind];
           return (
-            <div key={row.kind} className="space-y-1">
+            <HoverBlock key={row.kind} hoverKey={`report:${sid}:missedKind:${row.kind}`} className="space-y-1 p-1 -m-1">
               <div className="flex items-center gap-1.5 text-xs">
                 {row.kind === "event" ? (
                   <CalendarClock className="size-3.5 shrink-0 text-muted-foreground" />
@@ -316,18 +443,18 @@ function MissedSummaryView({ summary }: { summary: MissedSummary }) {
               <div className="h-1.5 overflow-hidden rounded-full bg-muted">
                 <div className="h-full rounded-full" style={{ width: `${(row.count / maxKind) * 100}%`, backgroundColor: meta.color }} />
               </div>
-            </div>
+            </HoverBlock>
           );
         })}
       </div>
 
-      {summary.byCategory.length > 0 && (
+      {mergedCategories.length > 0 && (
         <div className="space-y-2 border-t pt-3">
           <p className="text-xs font-medium text-muted-foreground">Kategoriye göre</p>
-          {summary.byCategory.map((row) => {
+          {mergedCategories.map((row) => {
             const cat = state.categories.find((c) => c.id === row.categoryId);
             return (
-              <div key={row.categoryId ?? 0} className="space-y-1">
+              <HoverBlock key={row.categoryId ?? 0} hoverKey={`report:${sid}:missedCat:${row.categoryId ?? 0}`} className="space-y-1 p-1 -m-1">
                 <div className="flex items-center gap-1.5 text-xs">
                   <CategoryDot category={cat} />
                   <span className="truncate">{cat?.name ?? "Kategorisiz"}</span>
@@ -341,7 +468,7 @@ function MissedSummaryView({ summary }: { summary: MissedSummary }) {
                     style={{ width: `${(row.items / maxCat) * 100}%`, backgroundColor: cat?.color ?? "var(--muted-foreground)" }}
                   />
                 </div>
-              </div>
+              </HoverBlock>
             );
           })}
         </div>

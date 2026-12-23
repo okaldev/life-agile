@@ -251,7 +251,7 @@ export default function TodayPage() {
               onMarkItem={markGridItem}
               onCreateSlot={setSlot}
               onDropExternal={handleDropExternal}
-              className="max-h-[calc(100dvh-14rem)]"
+              className="md:max-h-[calc(100dvh-14rem)]"
             />
           ) : (
             <div className="space-y-1.5">

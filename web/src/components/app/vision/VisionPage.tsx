@@ -9,7 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { EpicMark } from "../common";
+import { EpicMark, UserAvatar } from "../common";
 import { COLORS as EPIC_COLORS, useEpicSummaries } from "../epics/EpicDetail";
 import { compressVisionImage } from "./imageCompress";
 import { VisionCard } from "./VisionCard";
@@ -28,6 +28,7 @@ export default function VisionPage() {
   const epicSummaries = useEpicSummaries();
   const [items, setItems] = useState<VisionItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [boardUserId, setBoardUserId] = useState<number | null>(() => state.me?.id ?? null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [cam, setCam] = useState<Camera>({ x: 0, y: 0, zoom: 1 });
   const [epicMenuOpen, setEpicMenuOpen] = useState(false);
@@ -35,13 +36,27 @@ export default function VisionPage() {
   const [newEpicColor, setNewEpicColor] = useState(EPIC_COLORS[0]);
   const [uploading, setUploading] = useState(false);
 
+  useEffect(() => {
+    if (boardUserId == null && state.me?.id != null) setBoardUserId(state.me.id);
+  }, [boardUserId, state.me?.id]);
+
+  const activeBoardUser = boardUserId ?? state.me?.id ?? null;
+  const isOwnBoard = activeBoardUser == null || activeBoardUser === state.me?.id;
+  const visibleItems = useMemo(
+    () => (activeBoardUser == null ? items : items.filter((it) => (it.createdBy ?? state.me?.id) === activeBoardUser)),
+    [items, activeBoardUser, state.me?.id],
+  );
+
   const stageRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const camRef = useRef(cam);
   camRef.current = cam;
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
+  const itemsRef = useRef(visibleItems);
+  itemsRef.current = visibleItems;
   const didInitialFit = useRef(false);
+  const touchPts = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; midX: number; midY: number; cam: Camera } | null>(null);
+  const cancelSinglePanRef = useRef<(() => void) | null>(null);
 
   const v = state.versions;
   const load = useCallback(() => {
@@ -89,9 +104,9 @@ export default function VisionPage() {
   useEffect(() => {
     if (loaded && !didInitialFit.current) {
       didInitialFit.current = true;
-      fitAll(items);
+      fitAll(visibleItems);
     }
-  }, [loaded, items, fitAll]);
+  }, [loaded, visibleItems, fitAll]);
 
   /** Converts viewport center (or a client point) into world canvas coordinates. */
   const centerWorld = useCallback((offsetX = 0, offsetY = 0) => {
@@ -231,7 +246,7 @@ export default function VisionPage() {
     });
   }, []);
 
-  // Wheel: Ctrl/Cmd+wheel zooms; normal wheel pans.
+  // Wheel: Ctrl/Cmd+wheel (and trackpad pinch) zooms around cursor; 2-finger scroll pans.
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -239,8 +254,8 @@ export default function VisionPage() {
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       if (e.ctrlKey || e.metaKey) {
-        const factor = e.deltaY < 0 ? 1.1 : 0.9;
-        zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top);
+        const factor = Math.exp(-e.deltaY * 0.005);
+        zoomAt(Math.min(1.25, Math.max(0.8, factor)), e.clientX - rect.left, e.clientY - rect.top);
       } else {
         setCam((c) => ({ ...c, x: c.x - e.deltaX, y: c.y - e.deltaY }));
       }
@@ -249,21 +264,80 @@ export default function VisionPage() {
     return () => el.removeEventListener("wheel", onWheel);
   }, [zoomAt]);
 
-  // Background drag-to-pan (mouse & touch).
+  // Two-finger touch pan & pinch-zoom tracking.
+  useEffect(() => {
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerType !== "touch" || !touchPts.current.has(ev.pointerId)) return;
+      touchPts.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (touchPts.current.size === 2 && pinchRef.current && stageRef.current) {
+        const pts = [...touchPts.current.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const rect = stageRef.current.getBoundingClientRect();
+        const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+        const p = pinchRef.current;
+        const scale = p.dist > 10 ? dist / p.dist : 1;
+        const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(p.cam.zoom * scale * 100) / 100));
+        const ratio = nextZoom / p.cam.zoom;
+        setCam({
+          zoom: nextZoom,
+          x: midX - (p.midX - p.cam.x) * ratio,
+          y: midY - (p.midY - p.cam.y) * ratio,
+        });
+      }
+    };
+    const onEnd = (ev: PointerEvent) => {
+      if (ev.pointerType !== "touch") return;
+      touchPts.current.delete(ev.pointerId);
+      if (touchPts.current.size < 2) pinchRef.current = null;
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+  }, []);
+
+  const trackTouchDown = (e: React.PointerEvent) => {
+    if (e.pointerType !== "touch") return;
+    touchPts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touchPts.current.size === 2 && stageRef.current) {
+      cancelSinglePanRef.current?.();
+      const pts = [...touchPts.current.values()];
+      const rect = stageRef.current.getBoundingClientRect();
+      pinchRef.current = {
+        dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+        midX: (pts[0].x + pts[1].x) / 2 - rect.left,
+        midY: (pts[0].y + pts[1].y) / 2 - rect.top,
+        cam: { ...camRef.current },
+      };
+    }
+  };
+
+  // Background drag-to-pan (mouse & single-finger touch).
   const startPan = (e: React.PointerEvent) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (e.pointerType === "touch" && touchPts.current.size >= 2) return;
     setSelectedId(null);
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const orig = { ...camRef.current };
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId || pinchRef.current) return;
       setCam({ ...orig, x: orig.x + (ev.clientX - startX), y: orig.y + (ev.clientY - startY) });
     };
-    const up = () => {
+    const up = (ev?: PointerEvent) => {
+      if (ev && ev.pointerId !== pointerId) return;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
+      cancelSinglePanRef.current = null;
     };
+    cancelSinglePanRef.current = () => up();
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
@@ -329,11 +403,11 @@ export default function VisionPage() {
   // SVG connectors between linked note/image cards and Epic cards present on the canvas.
   const connectors = useMemo(() => {
     const epicCards = new Map<number, VisionItem>();
-    for (const it of items) {
+    for (const it of visibleItems) {
       if (it.kind === "epic" && it.epicId != null) epicCards.set(it.epicId, it);
     }
     const out: { key: string; x1: number; y1: number; x2: number; y2: number; color: string }[] = [];
-    for (const it of items) {
+    for (const it of visibleItems) {
       if (it.kind === "epic" || it.epicId == null) continue;
       const target = epicCards.get(it.epicId);
       if (!target) continue;
@@ -348,9 +422,9 @@ export default function VisionPage() {
       });
     }
     return out;
-  }, [items, state.epics]);
+  }, [visibleItems, state.epics]);
 
-  const placedEpicIds = useMemo(() => new Set(items.filter((i) => i.kind === "epic" && i.epicId).map((i) => i.epicId!)), [items]);
+  const placedEpicIds = useMemo(() => new Set(visibleItems.filter((i) => i.kind === "epic" && i.epicId).map((i) => i.epicId!)), [visibleItems]);
   const unplacedEpics = state.epics.filter((e) => e.status === "open" && !placedEpicIds.has(e.id));
 
   const gridStep = Math.max(12, 24 * cam.zoom);
@@ -358,10 +432,12 @@ export default function VisionPage() {
   return (
     <div
       ref={stageRef}
+      onPointerDownCapture={trackTouchDown}
       onPointerDown={startPan}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
+        if (!isOwnBoard) return;
         const file = [...e.dataTransfer.files].find((f) => f.type.startsWith("image/"));
         if (!file || !stageRef.current) return;
         const rect = stageRef.current.getBoundingClientRect();
@@ -372,14 +448,52 @@ export default function VisionPage() {
         };
         void uploadAndAddImage(file, world);
       }}
-      className="relative h-[calc(100dvh-7.5rem)] w-full touch-none overflow-hidden rounded-xl border bg-muted/20 select-none"
+      className="relative h-[calc(100dvh-11rem)] w-full touch-none overflow-hidden rounded-xl border bg-muted/20 select-none md:h-[calc(100dvh-7.5rem)]"
       style={{
         backgroundImage: "radial-gradient(circle, color-mix(in oklab, var(--muted-foreground) 25%, transparent) 1px, transparent 1px)",
         backgroundSize: `${gridStep}px ${gridStep}px`,
         backgroundPosition: `${cam.x}px ${cam.y}px`,
       }}
     >
-      {/* Floating creation toolbar */}
+      {/* Top-right per-person board switcher */}
+      {state.users.length > 1 && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 right-3 z-20 inline-flex items-center gap-0.5 rounded-lg border bg-background/95 p-1 shadow-sm backdrop-blur-xs"
+        >
+          {state.users.map((u) => {
+            const active = u.id === activeBoardUser;
+            return (
+              <button
+                key={u.id}
+                type="button"
+                onClick={() => {
+                  setBoardUserId(u.id);
+                  setSelectedId(null);
+                  didInitialFit.current = false;
+                }}
+                className={cn(
+                  "flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
+                  active ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                <UserAvatar user={u} className="size-4" />
+                <span>{u.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Floating creation toolbar (own board only) */}
+      {!isOwnBoard ? (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-3 z-20 rounded-lg border bg-background/95 px-3 py-1.5 text-xs text-muted-foreground shadow-sm backdrop-blur-xs"
+        >
+          Sadece görüntüleme
+        </div>
+      ) : (
       <div
         onPointerDown={(e) => e.stopPropagation()}
         className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 rounded-lg border bg-background/95 p-1.5 shadow-sm backdrop-blur-xs"
@@ -462,14 +576,17 @@ export default function VisionPage() {
           </PopoverContent>
         </Popover>
       </div>
+      )}
 
       {/* Empty hint */}
-      {loaded && items.length === 0 && (
+      {loaded && visibleItems.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">
           <div className="max-w-xs space-y-1.5 rounded-xl border border-dashed bg-background/80 p-5 backdrop-blur-xs">
             <p className="text-sm font-medium">Vision Board boş</p>
             <p className="text-xs text-muted-foreground">
-              Sol üstten metin, fotoğraf veya epik ekle; fotoğrafı sürükleyip bırakabilir ya da yapıştırabilirsin (Ctrl/⌘+V).
+              {isOwnBoard
+                ? "Sol üstten metin, fotoğraf veya epik ekle; fotoğrafı sürükleyip bırakabilir ya da yapıştırabilirsin (Ctrl/⌘+V)."
+                : "Bu kişi henüz Vision Board'una öğe eklememiş."}
             </p>
           </div>
         </div>
@@ -501,18 +618,22 @@ export default function VisionPage() {
           </svg>
         )}
 
-        {items.map((item) => (
+        {visibleItems.map((item) => (
           <VisionCard
             key={item.id}
             item={item}
             epicSummary={item.epicId ? summaryById.get(item.epicId) : undefined}
-            selected={selectedId === item.id}
-            onSelect={() => setSelectedId(item.id)}
-            onDragStart={(e) => startDragCard(item, e)}
-            onResizeStart={(e) => startResizeCard(item, e)}
-            onPatch={(p) => void patchItem(item.id, p)}
-            onDelete={() => void deleteItem(item.id)}
-            onCreateEpicFromItem={(t, c) => createEpicFromItem(item, t, c)}
+            selected={isOwnBoard && selectedId === item.id}
+            onSelect={() => isOwnBoard && setSelectedId(item.id)}
+            onDragStart={(e) => isOwnBoard && startDragCard(item, e)}
+            onResizeStart={(e) => isOwnBoard && startResizeCard(item, e)}
+            onPatch={(p) => {
+              if (isOwnBoard) void patchItem(item.id, p);
+            }}
+            onDelete={() => {
+              if (isOwnBoard) void deleteItem(item.id);
+            }}
+            onCreateEpicFromItem={(t, c) => (isOwnBoard ? createEpicFromItem(item, t, c) : Promise.resolve())}
           />
         ))}
       </div>

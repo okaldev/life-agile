@@ -53,11 +53,11 @@ export function sprintReport(db: DB, sprint: Sprint, userId: number | null = nul
   const { startDate: from, endDate: to } = sprint;
   const openRows = db
     .prepare(
-      `SELECT id, title, points AS sp FROM tasks
+      `SELECT id, title, points AS sp, status, category_id AS categoryId FROM tasks
        WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL${assignedTo("tasks.id", u)}
        ORDER BY id`,
     )
-    .all(sprint.id) as { id: number; title: string; sp: number | null }[];
+    .all(sprint.id) as { id: number; title: string; sp: number | null; status: "todo" | "in_progress" | "done"; categoryId: number | null }[];
   const taskAssignees = db.prepare("SELECT user_id FROM task_assignees WHERE task_id = ? ORDER BY user_id");
   const eventAttendees = db.prepare("SELECT user_id FROM calendar_event_attendees WHERE event_id = ? ORDER BY user_id");
   const open = openRows.map((t) => ({

@@ -2,6 +2,7 @@
 // See openwiki/sprint-flow.md.
 import type { PlanningStep } from "@shared/types.ts";
 import { CalendarClock, Check, Pencil, Rocket, X } from "lucide-react";
+import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { fmt, shortDate, weekLabel } from "@/lib/dates";
@@ -127,6 +128,11 @@ export default function PlanningPage() {
   const ask = useConfirm();
   const planned = state.plannedSprint;
 
+  const step = planned?.planningStep ?? null;
+  useEffect(() => {
+    if (step) window.scrollTo({ top: 0, behavior: "instant" });
+  }, [step]);
+
   if (planned && !planned.planningStep && planned.scheduledAt) return <ScheduledPlan />;
 
   if (!planned?.planningStep) {
@@ -152,7 +158,7 @@ export default function PlanningPage() {
     await api.post("/api/planning/cancel");
     window.location.href = "/board";
   };
-  const step = planned.planningStep;
+  const activeStep: PlanningStep = planned.planningStep;
   const hasRetro = !!state.activeSprint;
 
   return (
@@ -168,12 +174,12 @@ export default function PlanningPage() {
           <X className="size-4" /> İptal
         </Button>
       </div>
-      <Stepper current={step} hasRetro={hasRetro} />
-      {step !== "retro" && <PlanWeek sprint={planned} />}
-      {step === "retro" && <RetroStep />}
-      {step === "grooming" && <GroomingStep />}
-      {step === "estimation" && <EstimationStep />}
-      {step === "start" && <StartStep />}
+      <Stepper current={activeStep} hasRetro={hasRetro} />
+      {activeStep !== "retro" && <PlanWeek sprint={planned} />}
+      {activeStep === "retro" && <RetroStep />}
+      {activeStep === "grooming" && <GroomingStep />}
+      {activeStep === "estimation" && <EstimationStep />}
+      {activeStep === "start" && <StartStep />}
     </div>
   );
 }

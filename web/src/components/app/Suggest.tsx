@@ -11,6 +11,7 @@ export interface SuggestResult {
   /** A category that does not exist yet. */
   newCategory: string | null;
   sp: number | null;
+  epicId?: number | null;
   /** history: copied from a near-identical past task. */
   source: "local" | "gemini" | "openrouter" | "history" | "none";
   /** Titles of the most similar past tasks. */
@@ -57,7 +58,7 @@ export interface Chip {
   label: string;
   /** A new category: shown dashed with a plus. */
   isNew?: boolean;
-  onClick: () => void;
+  onClick: () => void | Promise<void>;
 }
 
 /**

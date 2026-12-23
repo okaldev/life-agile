@@ -64,7 +64,7 @@ export default function BacklogPage() {
       <div className="flex flex-wrap items-center gap-2">
         <ViewTabs />
         <Select value={category} onValueChange={setCategory}>
-          <SelectTrigger size="sm" className="w-36">
+          <SelectTrigger size="sm" className="w-44">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

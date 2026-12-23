@@ -1,7 +1,7 @@
 // Read-first task view: values are shown as text; a click on a value opens a small editor (popover or inline).
 // Each value appears once. See openwiki/requirements.md (Task dialog).
 import type { Comment, Epic, MarkStatus, Task, TaskDetail, TaskStatus } from "@shared/types.ts";
-import { ArrowRightLeft, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, Flag, MoreHorizontal, Plus, Repeat, Send, Trash2, Undo2, X, Zap } from "lucide-react";
+import { ArrowRightLeft, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, ChevronDown, Flag, MoreHorizontal, Plus, Repeat, Send, Trash2, Undo2, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -196,6 +196,7 @@ export function PopoverValue({
 
 function EpicProp({ value, look, onSelect }: { value: number | null; look: Look; onSelect: (epicId: number | null) => void }) {
   const { state, dispatch } = useStore();
+  const detail = usePanel();
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState("");
@@ -234,17 +235,42 @@ function EpicProp({ value, look, onSelect }: { value: number | null; look: Look;
         if (!next) reset();
       }}
     >
-      <PopoverTrigger asChild>
-        <ValueButton look={look}>
-          {current ? (
-            <>
-              <EpicMark epic={current} /> {current.title}
-            </>
-          ) : (
-            <Muted>Epik yok</Muted>
-          )}
-        </ValueButton>
-      </PopoverTrigger>
+      {current && look === "pill" ? (
+        <div className="inline-flex h-7 max-w-full items-center overflow-hidden rounded-full border text-xs">
+          <button
+            type="button"
+            onClick={() => detail.open({ kind: "epic", id: current.id })}
+            title="Epiki aç"
+            className="inline-flex h-full min-w-0 items-center gap-1.5 pr-1.5 pl-2.5 hover:bg-accent"
+          >
+            <EpicMark epic={current} />
+            <span className="truncate">{current.title}</span>
+            <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
+          </button>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              title="Epiki değiştir"
+              aria-label="Epiki değiştir"
+              className="inline-flex h-full items-center border-l px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <ChevronDown className="size-3" />
+            </button>
+          </PopoverTrigger>
+        </div>
+      ) : (
+        <PopoverTrigger asChild>
+          <ValueButton look={look}>
+            {current ? (
+              <>
+                <EpicMark epic={current} /> {current.title}
+              </>
+            ) : (
+              <Muted>Epik yok</Muted>
+            )}
+          </ValueButton>
+        </PopoverTrigger>
+      )}
       <PopoverContent align="start" className="w-60 p-1">
         <button
           type="button"
@@ -321,20 +347,6 @@ function EpicProp({ value, look, onSelect }: { value: number | null; look: Look;
         )}
       </PopoverContent>
     </Popover>
-  );
-}
-
-function OpenEpicButton({ epicId }: { epicId: number }) {
-  const detail = usePanel();
-  return (
-    <button
-      type="button"
-      onClick={() => detail.open({ kind: "epic", id: epicId })}
-      title="Epiki ve tüm görevlerini aç"
-      className="inline-flex h-7 items-center gap-1 rounded-full border px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-    >
-      Epike git <ArrowUpRight className="size-3.5" />
-    </button>
   );
 }
 
@@ -683,7 +695,6 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
         <div className="flex flex-wrap gap-1.5">
           {f.category("pill")}
           {f.epic("pill")}
-          {t.epicId && <OpenEpicButton epicId={t.epicId} />}
           {f.priority("pill")}
           {f.due("pill")}
           {f.calendar("pill")}
@@ -822,7 +833,7 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
  */
 function ViewSuggestion({ task, onApply }: { task: Task; onApply: (patch: Patch) => void }) {
   const { state } = useStore();
-  const open = (task.categoryId == null || task.sp == null) && !task.cancelledAt;
+  const open = (task.categoryId == null || task.sp == null || task.epicId == null) && !task.cancelledAt;
   const s = useSuggestion(task.title, task.description, task.id, open);
   if (!open || !s) return null;
   const chips: Chip[] = [];
@@ -843,5 +854,9 @@ function ViewSuggestion({ task, onApply }: { task: Task; onApply: (patch: Patch)
     });
   }
   if (task.sp == null && s.sp != null) chips.push({ key: "sp", label: spLabel(s.sp), onClick: () => onApply({ sp: s.sp }) });
+  if (task.epicId == null && s.epicId != null) {
+    const ep = state.epics.find((x) => x.id === s.epicId);
+    if (ep) chips.push({ key: "epic", label: `Epik: ${ep.title}`, onClick: () => onApply({ epicId: ep.id }) });
+  }
   return <SuggestLine chips={chips} basedOn={chips.length ? s.basedOn : []} />;
 }

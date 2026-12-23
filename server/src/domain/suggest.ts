@@ -23,6 +23,8 @@ export interface Suggestion {
   /** A category that does not exist yet; the user may create it (AI only). */
   newCategory: string | null;
   sp: number | null;
+  /** Suggested open epic matching title/description stems or past tasks in that epic. */
+  epicId?: number | null;
   /** history: copied from a near-identical past task (no AI call). */
   source: "local" | "gemini" | "openrouter" | "history" | "none";
   /** Titles of the most similar past tasks the suggestion is based on (max 3). */
