@@ -66,6 +66,28 @@ export function getUserUiPrefs(db: DB, userId: number): { uiFeatures: UiFeatures
   };
 }
 
+export function visibleRules(db: DB, groupId: number, userId: number) {
+  if (isPersonalGroup(db, groupId)) {
+    const otherIds = userOtherGroupIds(db, userId);
+    if (otherIds.length === 0) return listRules(db, [groupId]);
+    return [
+      ...listRules(db, [groupId]),
+      ...listRules(db, otherIds).filter((r) => r.assigneeIds.includes(userId)),
+    ];
+  }
+  const sync = resolveTargetSync(db, groupId);
+  if (sync.recurring.length === 0) return listRules(db, [groupId]);
+  const byId = new Map(listRules(db, [groupId]).map((r) => [r.id, r]));
+  const srcIds = [...new Set(sync.recurring.map((p) => p.sourceGroupId))];
+  for (const r of listRules(db, srcIds)) {
+    if (byId.has(r.id)) continue;
+    if (sync.recurring.some((p) => p.sourceGroupId === r.groupId && r.assigneeIds.includes(p.userId))) {
+      byId.set(r.id, r);
+    }
+  }
+  return [...byId.values()];
+}
+
 export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
   const me = c.get("user");
   const groupId = c.get("groupId");
@@ -159,14 +181,12 @@ export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
   const birthdayGroupIds = personal
     ? [groupId, ...otherIds]
     : [...new Set([groupId, ...(sync?.birthdays.map((p) => p.sourceGroupId) ?? [])])];
-  const recurringGroupIds = personal
-    ? [groupId, ...otherIds]
-    : [...new Set([groupId, ...(sync?.recurring.map((p) => p.sourceGroupId) ?? [])])];
+  const recurringRules = visibleRules(db, groupId, me.id);
 
   const uiPrefs = getUserUiPrefs(db, me.id);
   return {
     me,
-    users: listUsers(db, groupId),
+    users: listUsers(db, personal && otherIds.length > 0 ? [groupId, ...otherIds] : groupId),
     categories: listCategories(db, groupId),
     epics,
     habits,
@@ -176,7 +196,7 @@ export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
     plannedSprint,
     activeSprintIds,
     tasks,
-    recurringRules: listRules(db, recurringGroupIds),
+    recurringRules,
     presence: listPresence(groupId),
     vapidPublicKey: cfg.vapidPublicKey || null,
     today: today(),
@@ -311,10 +331,10 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     for (const id of removed) emit(c, "task.delete", { id });
     const ids = [...changed, ...created];
     if (ids.length) for (const t of listTasks(db, `t.id IN (${ids.map(() => "?").join(",")})`, ...ids)) emit(c, "task.upsert", t);
-    emit(c, "recurring.changed", listRules(db, visibleGroupIdsFor(db, gid, "sync_recurring")));
+    emit(c, "recurring.changed", visibleRules(db, gid, c.get("user").id));
   };
 
-  app.get("/recurring", (c) => c.json(listRules(db, visibleGroupIdsFor(db, c.get("groupId"), "sync_recurring"))));
+  app.get("/recurring", (c) => c.json(visibleRules(db, c.get("groupId"), c.get("user").id)));
   app.post("/recurring", async (c) => {
     const b = await body(c);
     if (!("title" in b) || !("freq" in b)) throw new HttpError(400, "title and freq required");

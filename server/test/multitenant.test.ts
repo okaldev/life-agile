@@ -188,10 +188,22 @@ test("group data isolation across bootstrap, calendar items, and metrics", async
   assert.equal(privBoot.data.tasks[0].title, "Ortak görev (Alice)");
   assert.equal(privBoot.data.tasks[0].groupId, sharedId);
   assert.equal(privBoot.data.activeSprint, null);
+  assert.ok(privBoot.data.users.some((u: any) => u.id === 2), "partner should be in Personal bootstrap users for shared items");
   const privItems = await call("GET", "/api/items?from=2026-05-01&to=2026-05-10", undefined, s1, { "x-group-id": String(privId) });
   assert.equal(privItems.data.length, 2); // Alice's shared task part + Alice's shared event
   const privMetrics = await call("GET", "/api/metrics", undefined, s1, { "x-group-id": String(privId) });
   assert.equal(privMetrics.data.sprints.length, 0);
+
+  // Recurring rules: Kişisel hub includes Alice's shared rule and excludes Bob-only rules.
+  await call("POST", "/api/recurring", { title: "Alice Mesai", freq: "weekdays", assigneeIds: [1] }, s1, { "x-group-id": String(sharedId) });
+  await call("POST", "/api/recurring", { title: "Bob Mesai", freq: "weekdays", assigneeIds: [2] }, s2, { "x-group-id": String(sharedId) });
+  const privBoot2 = await call("GET", "/api/bootstrap", undefined, s1, { "x-group-id": String(privId) });
+  assert.deepEqual(
+    privBoot2.data.recurringRules.map((r: any) => r.title),
+    ["Alice Mesai"],
+    "Personal hub should exclude partner-only recurring rules",
+  );
+  assert.ok(!privBoot2.data.tasks.some((t: any) => t.title === "Bob Mesai"), "Personal hub should exclude Bob's recurring task occurrences");
 });
 
 test("silent master linking prevents duplicate categories, habits, and presets", async () => {

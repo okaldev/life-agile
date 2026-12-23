@@ -352,6 +352,7 @@ export interface RecurringRule {
   defaultSp: number | null;
   active: boolean;
   assigneeIds: number[];
+  groupId?: number | null;
 }
 
 export interface RetroItem {

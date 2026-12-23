@@ -199,6 +199,7 @@ export function mapRule(r: Row): RecurringRule {
     defaultSp: r.default_sp ?? null,
     active: !!r.active,
     assigneeIds: ids(r.assignee_ids),
+    groupId: r.group_id ?? null,
   };
 }
 
@@ -217,7 +218,16 @@ export function getRule(db: DB, id: number): RecurringRule | null {
   return r ? mapRule(r) : null;
 }
 
-export function listUsers(db: DB, groupId?: number): User[] {
+export function listUsers(db: DB, groupId?: number | number[]): User[] {
+  if (Array.isArray(groupId)) {
+    const uniq = [...new Set(groupId)];
+    if (uniq.length === 0) return [];
+    const ph = uniq.map(() => "?").join(",");
+    const rows = db
+      .prepare(`SELECT DISTINCT ${USER_COLS} FROM users u JOIN group_members gm ON gm.user_id = u.id AND gm.group_id IN (${ph}) ORDER BY u.id`)
+      .all(...uniq) as Row[];
+    return rows.map(mapUser);
+  }
   const rows = (
     groupId != null
       ? db.prepare(`SELECT ${USER_COLS} FROM users u JOIN group_members gm ON gm.user_id = u.id AND gm.group_id = ? ORDER BY u.id`).all(groupId)
