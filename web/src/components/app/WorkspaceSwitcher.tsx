@@ -66,9 +66,9 @@ const BADGE_TONES = [
   "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25",
 ];
 
-export function WorkspaceIcon({ group, size = "md" }: { group: GroupSummary; size?: "sm" | "md" }) {
-  const dim = size === "sm" ? "size-6 rounded-md text-[11px]" : "size-8 rounded-lg text-xs";
-  const iconCls = size === "sm" ? "size-3.5" : "size-4";
+export function WorkspaceIcon({ group, size = "md" }: { group: GroupSummary; size?: "xs" | "sm" | "md" }) {
+  const dim = size === "xs" ? "size-4 rounded text-[9px]" : size === "sm" ? "size-6 rounded-md text-[11px]" : "size-8 rounded-lg text-xs";
+  const iconCls = size === "xs" ? "size-2.5" : size === "sm" ? "size-3.5" : "size-4";
   const CustomIcon = group.icon ? ICON_MAP.get(group.icon) : undefined;
   const color = group.color;
 

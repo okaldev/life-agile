@@ -37,6 +37,7 @@ import { TaskHistory } from "./TaskHistory";
 import { createCategory, spLabel, SuggestLine, useSuggestion, type Chip } from "./Suggest";
 import { whenLabel } from "./When";
 import { PartsSection, ProgressControl } from "./TaskParts";
+import { WorkspaceIcon } from "./WorkspaceSwitcher";
 
 export type Patch = Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; cancelled?: boolean };
 
@@ -646,6 +647,33 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
           {f.priority("pill")}
           {f.due("pill")}
           {f.calendar("pill")}
+          {state.groups.length > 1 && (() => {
+            const wg = state.groups.find((g) => g.id === (t.groupId ?? state.activeGroupId));
+            if (!wg) return null;
+            return (
+              <Choice
+                look="pill"
+                value={wg.id}
+                options={state.groups.map((g) => ({
+                  key: String(g.id),
+                  value: g.id,
+                  label: (
+                    <>
+                      <WorkspaceIcon group={g} size="xs" />
+                      <span className="truncate">{g.name}</span>
+                    </>
+                  ),
+                }))}
+                onSelect={(groupId) => update({ groupId })}
+                display={
+                  <>
+                    <WorkspaceIcon group={wg} size="xs" />
+                    <span className="truncate">{wg.name}</span>
+                  </>
+                }
+              />
+            );
+          })()}
         </div>
         <ViewSuggestion task={t} onApply={update} />
 

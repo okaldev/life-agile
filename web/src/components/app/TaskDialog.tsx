@@ -13,6 +13,7 @@ import { EpicDetail } from "./epics/EpicDetail";
 import { Textarea } from "@/components/ui/textarea";
 import { focusTask, useStore } from "@/lib/store";
 import { Choice, taskFields, TaskView } from "./TaskView";
+import { WorkspaceIcon } from "./WorkspaceSwitcher";
 
 export type TaskDraft = Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; endDate?: string | null };
 
@@ -79,6 +80,7 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
     sp: null,
     categoryId: null,
     dueDate: null,
+    groupId: state.activeGroupId ?? state.groups[0]?.id ?? null,
     assigneeIds: state.me ? [state.me.id] : [],
     ...draft,
   });
@@ -102,10 +104,16 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
     },
     state,
   );
+  const selectedGroup = state.groups.find((g) => g.id === (task.groupId ?? state.activeGroupId)) ?? state.groups[0] ?? null;
+  const sameGroup = !selectedGroup || selectedGroup.id === state.activeGroupId;
   const sprintOptions = [
     { key: "backlog", value: null as number | null, label: <>Backlog</> },
-    ...(state.activeSprint ? [{ key: "a", value: state.activeSprint.id as number | null, label: <>Sprint {state.activeSprint.number} · aktif</> }] : []),
-    ...(state.plannedSprint ? [{ key: "p", value: state.plannedSprint.id as number | null, label: <>Sprint {state.plannedSprint.number} · planlanan</> }] : []),
+    ...(sameGroup && state.activeSprint
+      ? [{ key: "a", value: state.activeSprint.id as number | null, label: <>Sprint {state.activeSprint.number} · aktif</> }]
+      : []),
+    ...(sameGroup && state.plannedSprint
+      ? [{ key: "p", value: state.plannedSprint.id as number | null, label: <>Sprint {state.plannedSprint.number} · planlanan</> }]
+      : []),
   ];
   const sprintLabel = sprintOptions.find((o) => o.value === (task.sprintId ?? null))?.label ?? <>Backlog</>;
   const submit = async (e?: { preventDefault(): void }) => {
@@ -158,6 +166,29 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
               </>
             }
           />
+          {state.groups.length > 1 && selectedGroup && (
+            <Choice
+              look="pill"
+              value={selectedGroup.id}
+              options={state.groups.map((g) => ({
+                key: String(g.id),
+                value: g.id,
+                label: (
+                  <>
+                    <WorkspaceIcon group={g} size="xs" />
+                    <span className="truncate">{g.name}</span>
+                  </>
+                ),
+              }))}
+              onSelect={(groupId) => set({ groupId, ...(groupId !== state.activeGroupId ? { sprintId: null } : {}) })}
+              display={
+                <>
+                  <WorkspaceIcon group={selectedGroup} size="xs" />
+                  <span className="truncate">{selectedGroup.name}</span>
+                </>
+              }
+            />
+          )}
         </div>
         <SuggestLine
           applied={[

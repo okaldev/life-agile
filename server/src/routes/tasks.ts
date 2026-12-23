@@ -6,7 +6,7 @@ import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { getTask, getTaskDetail, listTasks, mapChecklist, mapComment, setAssignees } from "../db/repo.ts";
 import { addBlock, deleteBlock, followTaskStatus, getBlock, setBlockStatus, updateBlockTime } from "../domain/blocks.ts";
-import { isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
+import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
 import { diffTask, listHistory, recordHistory } from "../domain/history.ts";
 import { settleDoneTask } from "../domain/sprint.ts";
 import { hooks } from "../hooks.ts";
@@ -124,6 +124,17 @@ function normalize(prev: Task | null, cols: Record<string, unknown>): void {
   if (cols.cancelled_at && (cols.status ?? prev?.status) === "done") throw new HttpError(400, "a done task cannot be cancelled");
 }
 
+function mapCategoryToGroup(db: DB, categoryId: number | null, targetGroupId: number): number | null {
+  if (categoryId == null) return null;
+  const old = db.prepare("SELECT name, group_id FROM categories WHERE id = ?").get(categoryId) as { name: string; group_id: number | null } | undefined;
+  if (!old) return null;
+  if (old.group_id === targetGroupId) return categoryId;
+  const match = db
+    .prepare("SELECT id FROM categories WHERE group_id = ? AND lower(name) = lower(?) AND archived = 0 LIMIT 1")
+    .get(targetGroupId, old.name) as { id: number } | undefined;
+  return match ? match.id : null;
+}
+
 export function taskRoutes(db: DB): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
@@ -184,7 +195,23 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     checkEpic(db, cols);
     const schedule = takeSchedule(cols);
     normalize(null, cols);
-    const gid = c.get("groupId");
+    let gid = c.get("groupId");
+    if (b.groupId != null) {
+      const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
+      if (!isGroupMember(db, requested, user.id)) throw new HttpError(403, "forbidden group");
+      gid = requested;
+    }
+    if (gid !== c.get("groupId")) {
+      if (cols.category_id != null) cols.category_id = mapCategoryToGroup(db, cols.category_id as number, gid);
+      if (cols.sprint_id != null) {
+        const sp = db.prepare("SELECT group_id, status FROM sprints WHERE id = ?").get(cols.sprint_id as number) as
+          | { group_id: number | null; status: string }
+          | undefined;
+        if (!sp || sp.group_id !== gid) {
+          cols.sprint_id = sp?.status === "active" ? activeSprintId(db, gid) : null;
+        }
+      }
+    }
     if (!cols.sprint_id && !("backlog_rank" in cols)) cols.backlog_rank = nextBacklogRank(db);
     if (!("priority" in cols)) cols.priority = DEFAULT_PRIORITY;
     if (!("unplanned_at" in cols) && cols.sprint_id && cols.sprint_id === activeSprintId(db, gid)) cols.unplanned_at = nowIso();
@@ -222,6 +249,16 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     if (!prev) throw new HttpError(404, "not found");
     const b = await body(c);
     const cols = columnsFrom(b);
+    if ("groupId" in b && b.groupId != null) {
+      const nextGid = v.int(b.groupId, "groupId", 1, 1e9, false)!;
+      if (!isGroupMember(db, nextGid, c.get("user").id)) throw new HttpError(403, "forbidden group");
+      if (nextGid !== prev.groupId) {
+        cols.group_id = nextGid;
+        if (!("sprint_id" in cols)) cols.sprint_id = null;
+        const catId = ("category_id" in cols ? cols.category_id : prev.categoryId) as number | null;
+        cols.category_id = mapCategoryToGroup(db, catId, nextGid);
+      }
+    }
     checkEpic(db, cols);
     const schedule = takeSchedule(cols);
     if (schedule && prev.blocks.length > 1) throw new HttpError(409, "task has several calendar parts");
