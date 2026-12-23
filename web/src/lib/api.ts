@@ -30,7 +30,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, quiet = false): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, quiet = false, retried = false): Promise<T> {
   const gid = getStoredGroupId();
   const res = await fetch(path, {
     method,
@@ -43,10 +43,15 @@ async function request<T>(method: string, path: string, body?: unknown, quiet = 
     credentials: "same-origin",
   });
   if (res.status === 401) {
+    setStoredGroupId(null);
     window.location.href = "/giris";
     throw new ApiError(401, "unauthorized");
   }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 403 && (data as { error?: string }).error === "forbidden group" && gid != null && !retried) {
+    setStoredGroupId(null);
+    return request<T>(method, path, body, quiet, true);
+  }
   if (!res.ok) {
     const err = new ApiError(res.status, (data as { error?: string }).error ?? res.statusText);
     if (!quiet) toast.error(`İşlem başarısız: ${err.message}`);
