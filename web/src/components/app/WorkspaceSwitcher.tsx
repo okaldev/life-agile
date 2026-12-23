@@ -1,0 +1,133 @@
+// shadcn TeamSwitcher-style workspace selector for the sidebar (expanded and collapsed).
+import { MAX_WORKSPACES, type GroupSummary } from "@shared/types.ts";
+import { Check, ChevronsUpDown, Home, Plus, Settings2 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useStore } from "@/lib/store";
+import { cn } from "@/lib/utils";
+
+const BADGE_TONES = [
+  "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/25",
+  "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25",
+  "bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/25",
+  "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25",
+];
+
+function WorkspaceIcon({ group, size = "md" }: { group: GroupSummary; size?: "sm" | "md" }) {
+  const dim = size === "sm" ? "size-6 rounded-md text-[11px]" : "size-8 rounded-lg text-xs";
+  if (group.isPersonal) {
+    return (
+      <span className={cn("flex shrink-0 items-center justify-center bg-primary text-primary-foreground", dim)}>
+        <Home className={size === "sm" ? "size-3.5" : "size-4"} />
+      </span>
+    );
+  }
+  const tone = BADGE_TONES[group.id % BADGE_TONES.length];
+  const initial = group.name.trim().slice(0, 1).toLocaleUpperCase("tr-TR") || "W";
+  return (
+    <span className={cn("flex shrink-0 items-center justify-center border font-semibold", dim, tone)}>
+      {initial}
+    </span>
+  );
+}
+
+function subtitle(g: GroupSummary): string {
+  if (g.isPersonal) return "Ana sayfa · Tümü";
+  return g.memberCount > 1 ? `${g.memberCount} kişi` : "1 kişi";
+}
+
+export function WorkspaceSwitcher({ collapsed }: { collapsed: boolean }) {
+  const { state, switchGroup } = useStore();
+  if (state.groups.length === 0) return null;
+
+  const active = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
+  const canAdd = state.groups.length < MAX_WORKSPACES;
+
+  const trigger = (
+    <DropdownMenuTrigger asChild>
+      <button
+        type="button"
+        className={cn(
+          "flex items-center rounded-lg text-left transition-colors hover:bg-accent data-[state=open]:bg-accent",
+          collapsed ? "size-10 justify-center" : "w-full gap-2.5 px-2 py-1.5",
+        )}
+        aria-label={`Çalışma alanı: ${active.name}`}
+      >
+        <WorkspaceIcon group={active} size="md" />
+        {!collapsed && (
+          <>
+            <span className="grid min-w-0 flex-1 text-left leading-tight">
+              <span className="truncate text-sm font-semibold">{active.name}</span>
+              <span className="truncate text-[11px] text-muted-foreground">{subtitle(active)}</span>
+            </span>
+            <ChevronsUpDown className="ml-auto size-4 shrink-0 text-muted-foreground" />
+          </>
+        )}
+      </button>
+    </DropdownMenuTrigger>
+  );
+
+  return (
+    <div className="mb-3">
+      <DropdownMenu>
+        {collapsed ? (
+          <Tooltip>
+            <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+            <TooltipContent side="right">
+              {active.name} ({subtitle(active)})
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          trigger
+        )}
+        <DropdownMenuContent
+          className="w-60 rounded-lg"
+          align="start"
+          side={collapsed ? "right" : "bottom"}
+          sideOffset={6}
+        >
+          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+            Çalışma alanları ({state.groups.length}/{MAX_WORKSPACES})
+          </DropdownMenuLabel>
+          {state.groups.map((g) => {
+            const isActive = g.id === active.id;
+            return (
+              <DropdownMenuItem
+                key={g.id}
+                className="gap-2.5 p-2"
+                onSelect={() => {
+                  if (!isActive) void switchGroup(g.id);
+                }}
+              >
+                <WorkspaceIcon group={g} size="sm" />
+                <span className="grid min-w-0 flex-1 leading-tight">
+                  <span className="truncate text-sm font-medium">{g.name}</span>
+                  <span className="truncate text-[11px] text-muted-foreground">{subtitle(g)}</span>
+                </span>
+                {isActive && <Check className="ml-auto size-4 shrink-0 text-primary" />}
+              </DropdownMenuItem>
+            );
+          })}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem asChild className="gap-2.5 p-2">
+            <a href="/ayarlar">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-md border bg-background">
+                {canAdd ? <Plus className="size-3.5" /> : <Settings2 className="size-3.5" />}
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">
+                {canAdd ? "Çalışma alanı ekle" : "Alanları yönet"}
+              </span>
+            </a>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}

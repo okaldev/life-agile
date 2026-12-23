@@ -4,8 +4,6 @@ import {
   CalendarDays,
   History,
   ListTodo,
-  Check,
-  ChevronsUpDown,
   LogOut,
   Menu,
   Moon,
@@ -39,6 +37,7 @@ import { FocusMobileBar, FocusSidebar, PartnerFocus } from "./focus/FocusWidget"
 import { OnboardingModal } from "./OnboardingModal";
 import { renderPanelContent } from "./TaskDialog";
 import { DayChoice, DayWizard } from "./today/DayWizard";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { groupHref, groupOf, GroupTabs, openWizard, rememberGroupPage, useWizardParam } from "./WorkTabs";
 
 // "work" = the Sprint group (Bugün, Takvim, Board, Planlama); "backlog" = Backlog and Epikler.
@@ -327,34 +326,7 @@ export function AppShell({ page, children }: { page: string; children: ReactNode
             <TooltipContent side="right">{collapsed ? "Menüyü aç" : "Menüyü daralt"} (Ctrl/⌘+B)</TooltipContent>
           </Tooltip>
         </div>
-        {state.groups.length > 1 && !collapsed && (
-          <div className="mb-3">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 rounded-md border bg-muted/40 px-2.5 py-1.5 text-left text-xs font-medium hover:bg-accent"
-                >
-                  <span className="min-w-0 flex-1 truncate">
-                    {state.groups.find((g) => g.id === state.activeGroupId)?.name ?? state.groups[0].name}
-                  </span>
-                  <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-52">
-                {state.groups.map((g) => (
-                  <DropdownMenuItem key={g.id} onSelect={() => g.id !== state.activeGroupId && void switchGroup(g.id)}>
-                    <span className="flex-1 truncate">{g.name}</span>
-                    <span className="text-[10px] text-muted-foreground">
-                      {g.isPersonal ? "Merkez" : g.memberCount > 1 ? `${g.memberCount} kişi` : ""}
-                    </span>
-                    {g.id === state.activeGroupId && <Check className="ml-1 size-3.5" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        )}
+        <WorkspaceSwitcher collapsed={collapsed} />
         <nav className={cn("flex flex-col gap-0.5", collapsed && "items-center")}>{visibleNav.map((n) => navLink(n))}</nav>
         {state.uiFeatures.focus && <FocusSidebar collapsed={collapsed} />}
         {sprint && !collapsed && (
