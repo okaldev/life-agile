@@ -118,7 +118,7 @@ function reducer(s: State, a: Action): State {
       const activeGroupId = d.activeGroupId ?? null;
       const activeGroup = groups.find((g) => g.id === activeGroupId);
       let view = s.view;
-      if (activeGroup?.kind === "private") {
+      if (activeGroup?.isPersonal) {
         if (view !== "all" && !(typeof view === "string" && view.startsWith("g:") && groups.some((g) => `g:${g.id}` === view))) {
           view = "all";
         }

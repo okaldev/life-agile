@@ -5,6 +5,8 @@ import { migration17 } from "./migration17.ts";
 import { migration30 } from "./migration30.ts";
 import { migration32 } from "./migration32.ts";
 import { migration33 } from "./migration33.ts";
+import { migration35 } from "./migration35.ts";
+import { migration36 } from "./migration36.ts";
 
 export type Migration = string | ((db: DatabaseSync) => void);
 
@@ -625,11 +627,15 @@ export const MIGRATIONS: Migration[] = [
   migration32,
   // 33: Vision Board infinite canvas tables (vision_images and vision_items).
   migration33,
-  // 34: work tracking add-on: a work flag on tasks, epics and recurring rules.
+  // 34: work tracking add-on: a work flag on tasks, epics and recurring rules (kept for schema_version compatibility).
   `
   ALTER TABLE tasks ADD COLUMN is_work INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE epics ADD COLUMN is_work INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE recurring_rules ADD COLUMN is_work INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX tasks_is_work ON tasks(is_work) WHERE is_work = 1;
   `,
+  // 35: multi-workspace (max 5, permanent Personal hub) and directional group_sync_rules.
+  migration35,
+  // 36: migrate existing is_work = 1 items into a dedicated "İş" workspace per user.
+  migration36,
 ];

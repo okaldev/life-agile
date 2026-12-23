@@ -421,7 +421,9 @@ export const DEFAULT_UI_FEATURES: UiFeatures = {
 export type GroupKind = "private" | "shared";
 export type GroupRole = "owner" | "member";
 
-/** Per-member type-level sync flags when participating in a shared group. */
+export const MAX_WORKSPACES = 5;
+
+/** Per-member type-level sync flags between a source workspace and a target workspace. */
 export interface GroupSyncFlags {
   tasks: boolean;
   habits: boolean;
@@ -434,8 +436,12 @@ export interface GroupSummary {
   id: number;
   name: string;
   kind: GroupKind;
+  isPersonal: boolean;
   role: GroupRole;
+  /** Legacy summary (Personal -> this workspace). Use incomingSync for multi-workspace rules. */
   sync: GroupSyncFlags;
+  /** Per-source-workspace visibility rules configured by the current user for this target workspace. */
+  incomingSync: Record<number, GroupSyncFlags>;
   memberCount: number;
 }
 

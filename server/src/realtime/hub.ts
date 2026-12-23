@@ -35,11 +35,24 @@ export function isOnline(userId: number, groupId?: number): boolean {
   return false;
 }
 
-export function broadcast<T>(type: ServerEventType, data: T, by: number | null, clientId: string | null, groupId?: number): void {
+export function broadcast<T>(
+  type: ServerEventType,
+  data: T,
+  by: number | null,
+  clientId: string | null,
+  groupId?: number | number[],
+): void {
   const payload: ServerEvent<T> = { type, data, by, clientId };
   const text = JSON.stringify(payload);
+  const allowed = groupId == null ? null : Array.isArray(groupId) ? new Set(groupId) : null;
   for (const c of clients) {
-    if (groupId != null && c.groupId != null && c.groupId !== groupId) continue;
+    if (groupId != null && c.groupId != null) {
+      if (allowed) {
+        if (!allowed.has(c.groupId)) continue;
+      } else if (c.groupId !== groupId) {
+        continue;
+      }
+    }
     try {
       c.send("message", text);
     } catch {

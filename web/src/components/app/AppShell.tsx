@@ -345,7 +345,9 @@ export function AppShell({ page, children }: { page: string; children: ReactNode
                 {state.groups.map((g) => (
                   <DropdownMenuItem key={g.id} onSelect={() => g.id !== state.activeGroupId && void switchGroup(g.id)}>
                     <span className="flex-1 truncate">{g.name}</span>
-                    <span className="text-[10px] text-muted-foreground">{g.kind === "private" ? "Kişisel" : "Ortak"}</span>
+                    <span className="text-[10px] text-muted-foreground">
+                      {g.isPersonal ? "Merkez" : g.memberCount > 1 ? `${g.memberCount} kişi` : ""}
+                    </span>
                     {g.id === state.activeGroupId && <Check className="ml-1 size-3.5" />}
                   </DropdownMenuItem>
                 ))}

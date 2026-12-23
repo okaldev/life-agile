@@ -4,6 +4,7 @@ import { createApp } from "../src/app.ts";
 import { createSession, seedUsers } from "../src/auth/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db/db.ts";
+import { migration36 } from "../src/db/migration36.ts";
 
 function setup(env: Record<string, string> = {}) {
   const db = openDb(":memory:");
@@ -65,27 +66,30 @@ test("premium AI whitelist gates LLM category suggestions while vector/local sug
   assert.equal(denied.status, 403);
 });
 
-test("multi-tenant groups: private auto-create, max 1 shared group, invite + type-level sync join, 403 cross-tenant, leave", async () => {
+test("multi-tenant workspaces: permanent Personal hub, max 5 workspaces, invite + directional sync, 403 cross-tenant, leave/delete", async () => {
   const { call, s1, s2 } = setup();
 
-  // Both users auto-get their Kişisel private workspace.
+  // Both users auto-get their permanent Kişisel workspace.
   const g1 = await call("GET", "/api/groups", undefined, s1);
   assert.equal(g1.data.groups.length, 1);
-  assert.equal(g1.data.groups[0].kind, "private");
-  const alicePrivateId = g1.data.groups[0].id;
+  assert.equal(g1.data.groups[0].isPersonal, true);
+  const alicePersonalId = g1.data.groups[0].id;
 
-  // Bob cannot access Alice's private group via X-Group-Id header.
-  const forbidden = await call("GET", "/api/bootstrap", undefined, s2, { "x-group-id": String(alicePrivateId) });
+  // Bob cannot access Alice's personal workspace via X-Group-Id header.
+  const forbidden = await call("GET", "/api/bootstrap", undefined, s2, { "x-group-id": String(alicePersonalId) });
   assert.equal(forbidden.status, 403);
 
-  // Alice creates a shared group; creating a second shared group is rejected (409).
-  const created = await call("POST", "/api/groups", { name: "Bizim Ev" }, s1);
-  assert.equal(created.status, 201);
-  const sharedId = created.data.group.id;
-  const second = await call("POST", "/api/groups", { name: "İkinci Grup" }, s1);
-  assert.equal(second.status, 409);
+  // Alice can create up to 4 additional workspaces (total 5); the 6th is rejected (409).
+  const w1 = await call("POST", "/api/groups", { name: "Bizim Ev" }, s1);
+  assert.equal(w1.status, 201);
+  const sharedId = w1.data.group.id;
+  assert.equal((await call("POST", "/api/groups", { name: "İş" }, s1)).status, 201);
+  assert.equal((await call("POST", "/api/groups", { name: "Proje B" }, s1)).status, 201);
+  assert.equal((await call("POST", "/api/groups", { name: "Proje C" }, s1)).status, 201);
+  const sixth = await call("POST", "/api/groups", { name: "Altıncı" }, s1);
+  assert.equal(sixth.status, 409);
 
-  // Alice generates a group invite; Bob previews and joins with selective sync flags.
+  // Alice generates a workspace invite; Bob previews and joins with selective sync flags.
   const inv = await call("POST", `/api/groups/${sharedId}/invites`, {}, s1);
   assert.equal(inv.status, 201);
   const preview = await call("GET", `/api/groups/invite/${inv.data.token}`, undefined, s2);
@@ -101,18 +105,18 @@ test("multi-tenant groups: private auto-create, max 1 shared group, invite + typ
   assert.equal(joined.status, 201);
   assert.deepEqual(joined.data.group.sync, { tasks: false, habits: true, recurring: false, ordinary: false, birthdays: true });
 
-  // Bob updates sync flags later.
+  // Bob updates sync flags later (default source = Bob's Personal workspace).
   const synced = await call("PATCH", `/api/groups/${sharedId}/sync`, { sync: { tasks: true } }, s2);
   assert.equal(synced.status, 200);
   assert.equal(synced.data.group.sync.tasks, true);
 
-  // Bob cannot leave his private group, but can leave the shared group.
+  // Bob cannot leave his Personal workspace, but can leave the shared workspace.
   const bobGroups = await call("GET", "/api/groups", undefined, s2);
-  const bobPriv = bobGroups.data.groups.find((g: any) => g.kind === "private").id;
-  assert.equal((await call("DELETE", `/api/groups/${bobPriv}/leave`, undefined, s2)).status, 400);
+  const bobPersonal = bobGroups.data.groups.find((g: any) => g.isPersonal).id;
+  assert.equal((await call("DELETE", `/api/groups/${bobPersonal}/leave`, undefined, s2)).status, 400);
   const left = await call("DELETE", `/api/groups/${sharedId}/leave`, undefined, s2);
   assert.equal(left.status, 200);
-  assert.equal(left.data.activeGroupId, bobPriv);
+  assert.equal(left.data.activeGroupId, bobPersonal);
 });
 
 test("global master templates: Turkish-folded search and custom habit auto-registration", async () => {
@@ -215,32 +219,82 @@ test("silent master linking prevents duplicate categories, habits, and presets",
   assert.equal(p1.data.id, p2.data.id);
 });
 
-test("personal workspace can be deleted when a shared group exists, and reopened or auto-restored on leave", async () => {
-  const { call, s1 } = setup();
-  // Cannot delete personal workspace when user has no shared group.
-  const fail = await call("DELETE", "/api/groups/private", undefined, s1);
-  assert.equal(fail.status, 400);
+test("directional cross-workspace sync matrix: selective visibility, user privacy, and no transitivity", async () => {
+  const { call, s1, s2 } = setup();
+  const personalId = (await call("GET", "/api/groups", undefined, s1)).data.groups[0].id;
+  const wsA = (await call("POST", "/api/groups", { name: "Workspace A" }, s1)).data.group.id;
+  const wsB = (await call("POST", "/api/groups", { name: "Workspace B" }, s1)).data.group.id;
+  const wsC = (await call("POST", "/api/groups", { name: "Workspace C" }, s1)).data.group.id;
 
-  // Create a shared group, then delete the personal workspace.
-  const created = await call("POST", "/api/groups", { name: "Ortak" }, s1);
-  assert.equal(created.status, 201);
-  const sharedId = created.data.group.id;
+  // Bob joins Workspace A and Workspace B.
+  const invA = (await call("POST", `/api/groups/${wsA}/invites`, {}, s1)).data.token;
+  await call("POST", "/api/groups/join", { token: invA }, s2);
+  const invB = (await call("POST", `/api/groups/${wsB}/invites`, {}, s1)).data.token;
+  await call("POST", "/api/groups/join", { token: invB }, s2);
 
-  const del = await call("DELETE", "/api/groups/private", undefined, s1);
-  assert.equal(del.status, 200);
-  assert.equal(del.data.activeGroupId, sharedId);
-  assert.equal(del.data.groups.length, 1);
-  assert.equal(del.data.groups[0].kind, "shared");
+  // Tasks: 1 in Personal (Alice), 1 in A (Alice), 1 in A (Bob only), 1 in C (Alice).
+  await call("POST", "/api/tasks", { title: "Personal task", assigneeIds: [1] }, s1, { "x-group-id": String(personalId) });
+  await call("POST", "/api/tasks", { title: "A task (Alice)", assigneeIds: [1] }, s1, { "x-group-id": String(wsA) });
+  await call("POST", "/api/tasks", { title: "A task (Bob)", assigneeIds: [2] }, s2, { "x-group-id": String(wsA) });
+  await call("POST", "/api/tasks", { title: "C task (Alice)", assigneeIds: [1] }, s1, { "x-group-id": String(wsC) });
 
-  // Reopen personal workspace manually.
-  const reopened = await call("POST", "/api/groups/private", undefined, s1);
-  assert.equal(reopened.status, 201);
-  assert.equal(reopened.data.groups.length, 2);
+  // Alice enables Personal -> A and A -> B (tasks only). C has no incoming sync.
+  assert.equal((await call("PATCH", `/api/groups/${wsA}/sync`, { sourceGroupId: personalId, sync: { tasks: true } }, s1)).status, 200);
+  assert.equal((await call("PATCH", `/api/groups/${wsB}/sync`, { sourceGroupId: wsA, sync: { tasks: true } }, s1)).status, 200);
 
-  // Delete again and leave shared group -> personal workspace is auto-restored.
-  await call("DELETE", "/api/groups/private", undefined, s1);
-  const left = await call("DELETE", `/api/groups/${sharedId}/leave`, undefined, s1);
-  assert.equal(left.status, 200);
-  assert.equal(left.data.groups.length, 1);
-  assert.equal(left.data.groups[0].kind, "private");
+  // Workspace B sees Alice's task from A, does NOT see Bob's task from A (privacy), and does NOT see Personal task (no transitivity).
+  const bootB = await call("GET", "/api/bootstrap", undefined, s2, { "x-group-id": String(wsB) });
+  const titlesB = bootB.data.tasks.map((t: any) => t.title);
+  assert.ok(titlesB.includes("A task (Alice)"));
+  assert.ok(!titlesB.includes("A task (Bob)"));
+  assert.ok(!titlesB.includes("Personal task"));
+
+  // Workspace C sees only its own task.
+  const bootC = await call("GET", "/api/bootstrap", undefined, s1, { "x-group-id": String(wsC) });
+  assert.deepEqual(bootC.data.tasks.map((t: any) => t.title), ["C task (Alice)"]);
+
+  // Personal hub sees all of Alice's tasks across Personal, A, and C (and excludes Bob's task in A).
+  const bootPersonal = await call("GET", "/api/bootstrap", undefined, s1, { "x-group-id": String(personalId) });
+  const titlesP = bootPersonal.data.tasks.map((t: any) => t.title);
+  assert.ok(titlesP.includes("Personal task"));
+  assert.ok(titlesP.includes("A task (Alice)"));
+  assert.ok(titlesP.includes("C task (Alice)"));
+  assert.ok(!titlesP.includes("A task (Bob)"));
+});
+
+test("migration36 moves legacy is_work items into a dedicated İş workspace", async () => {
+  const { db, call, s1 } = setup();
+  const personalId = (await call("GET", "/api/groups", undefined, s1)).data.groups[0].id;
+  await call("POST", "/api/planning/start", {}, s1, { "x-group-id": String(personalId) });
+  const fin = await call("POST", "/api/planning/finish", {}, s1, { "x-group-id": String(personalId) });
+  const activeSprintId = fin.data.id;
+
+  const epic = await call("POST", "/api/epics", { title: "Müşteri Projesi" }, s1, { "x-group-id": String(personalId) });
+  const workTask = await call("POST", "/api/tasks", { title: "API Raporu", sprintId: activeSprintId, epicId: epic.data.id }, s1, {
+    "x-group-id": String(personalId),
+  });
+  const normalTask = await call("POST", "/api/tasks", { title: "Market" }, s1, { "x-group-id": String(personalId) });
+
+  // Simulate legacy is_work = 1 rows from v34.
+  db.prepare("UPDATE epics SET is_work = 1 WHERE id = ?").run(epic.data.id);
+  db.prepare("UPDATE tasks SET is_work = 1 WHERE id = ?").run(workTask.data.id);
+
+  migration36(db);
+
+  const groups = (await call("GET", "/api/groups", undefined, s1)).data.groups;
+  const workWs = groups.find((g: any) => g.name === "İş" && !g.isPersonal);
+  assert.ok(workWs, "İş workspace should be created");
+
+  const movedTask = db.prepare("SELECT group_id, sprint_id FROM tasks WHERE id = ?").get(workTask.data.id) as {
+    group_id: number;
+    sprint_id: number;
+  };
+  assert.equal(movedTask.group_id, workWs.id);
+  assert.notEqual(movedTask.sprint_id, activeSprintId);
+
+  const stayedTask = db.prepare("SELECT group_id FROM tasks WHERE id = ?").get(normalTask.data.id) as { group_id: number };
+  assert.equal(stayedTask.group_id, personalId);
+
+  const movedEpic = db.prepare("SELECT group_id FROM epics WHERE id = ?").get(epic.data.id) as { group_id: number };
+  assert.equal(movedEpic.group_id, workWs.id);
 });

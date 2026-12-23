@@ -48,11 +48,11 @@ export function ViewTabs({ className }: { className?: string }) {
   const activeGroup = state.groups.find((g) => g.id === state.activeGroupId);
   const value = String(state.view);
 
-  if (activeGroup?.kind === "private") {
+  if (activeGroup?.isPersonal) {
     if (state.groups.length <= 1) return null;
     const ordered = [
-      ...state.groups.filter((g) => g.kind === "private"),
-      ...state.groups.filter((g) => g.kind !== "private"),
+      ...state.groups.filter((g) => g.isPersonal),
+      ...state.groups.filter((g) => !g.isPersonal),
     ];
     return (
       <Tabs value={value} onValueChange={(v) => setView((v === "all" ? "all" : v) as ViewFilter)} className={className}>
@@ -69,6 +69,8 @@ export function ViewTabs({ className }: { className?: string }) {
       </Tabs>
     );
   }
+
+  if (state.users.length <= 1) return null;
 
   return (
     <Tabs value={value} onValueChange={(v) => setView((v === "all" || v === "shared" ? v : Number(v)) as ViewFilter)} className={className}>

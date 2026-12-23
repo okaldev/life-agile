@@ -6,7 +6,7 @@ import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { getTask, getTaskDetail, listTasks, mapChecklist, mapComment, setAssignees } from "../db/repo.ts";
 import { addBlock, deleteBlock, followTaskStatus, getBlock, setBlockStatus, updateBlockTime } from "../domain/blocks.ts";
-import { visibleGroupIdsFor } from "../domain/groups.ts";
+import { isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
 import { diffTask, listHistory, recordHistory } from "../domain/history.ts";
 import { settleDoneTask } from "../domain/sprint.ts";
 import { hooks } from "../hooks.ts";
@@ -129,9 +129,34 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
 
   app.get("/tasks", (c) => {
     if (c.req.query("backlog")) {
-      const taskGids = visibleGroupIdsFor(db, c.get("groupId"), "sync_tasks");
-      const ph = taskGids.map(() => "?").join(",");
-      return c.json(listTasks(db, `t.sprint_id IS NULL AND (t.group_id IN (${ph}) OR t.group_id IS NULL) ORDER BY t.backlog_rank, t.id`, ...taskGids));
+      const gid = c.get("groupId");
+      const uid = c.get("user").id;
+      if (isPersonalGroup(db, gid)) {
+        const otherIds = userOtherGroupIds(db, uid);
+        if (otherIds.length > 0) {
+          const ph = otherIds.map(() => "?").join(",");
+          return c.json(
+            listTasks(
+              db,
+              `t.sprint_id IS NULL AND (t.group_id = ? OR t.group_id IS NULL OR (t.group_id IN (${ph}) AND EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id AND a.user_id = ?))) ORDER BY t.backlog_rank, t.id`,
+              gid,
+              ...otherIds,
+              uid,
+            ),
+          );
+        }
+        return c.json(listTasks(db, "t.sprint_id IS NULL AND (t.group_id = ? OR t.group_id IS NULL) ORDER BY t.backlog_rank, t.id", gid));
+      }
+      const sync = resolveTargetSync(db, gid);
+      const clause = syncedTaskClause(sync.tasks);
+      return c.json(
+        listTasks(
+          db,
+          `t.sprint_id IS NULL AND (t.group_id = ? OR t.group_id IS NULL${clause.sql}) ORDER BY t.backlog_rank, t.id`,
+          gid,
+          ...clause.params,
+        ),
+      );
     }
     const sprintId = Number(c.req.query("sprintId"));
     if (!sprintId) throw new HttpError(400, "sprintId or backlog required");

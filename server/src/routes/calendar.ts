@@ -22,7 +22,7 @@ import {
   syncFutureEvents,
   updateEvent,
 } from "../domain/events.ts";
-import { isPrivateGroup, userSharedGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
+import { isPersonalGroup, resolveTargetSync, syncedHabitLogClause, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { generateOccurrences, ruleHitsDate } from "../domain/recurrence.ts";
 import { addDays, today } from "../domain/time.ts";
@@ -53,7 +53,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     const { from, to } = range(c);
     const gid = c.get("groupId");
     const uid = c.get("user").id;
-    const sharedForUser = isPrivateGroup(db, gid) ? { userId: uid, sharedGroupIds: userSharedGroupIds(db, uid) } : undefined;
+    const sharedForUser = isPersonalGroup(db, gid) ? { userId: uid, sharedGroupIds: userOtherGroupIds(db, uid) } : undefined;
     materializeEvents(db, from, to);
     return c.json(listEvents(db, from, to, gid, sharedForUser));
   });
@@ -63,8 +63,8 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     const { from, to } = range(c);
     const gid = c.get("groupId");
     const uid = c.get("user").id;
-    const priv = isPrivateGroup(db, gid);
-    const sharedIds = priv ? userSharedGroupIds(db, uid) : [];
+    const priv = isPersonalGroup(db, gid);
+    const sharedIds = priv ? userOtherGroupIds(db, uid) : [];
     materializeEvents(db, from, to);
 
     let partRows: Record<string, any>[];
@@ -92,24 +92,23 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
         )
         .all(gid, ...sharedIds, uid, to, from) as Record<string, any>[];
     } else {
-      const taskGids = visibleGroupIdsFor(db, gid, "sync_tasks");
-      const taskPh = taskGids.map(() => "?").join(",");
-      const habitGids = visibleGroupIdsFor(db, gid, "sync_habits");
-      const habitPh = habitGids.map(() => "?").join(",");
+      const sync = resolveTargetSync(db, gid);
+      const taskClause = syncedTaskClause(sync.tasks);
+      const habitClause = syncedHabitLogClause(sync.habits);
       partRows = db
         .prepare(
           `SELECT b.* FROM v_task_blocks b JOIN tasks t ON t.id = b.task_id
-           WHERE (t.group_id IN (${taskPh}) OR t.group_id IS NULL) AND b.date <= ? AND coalesce(b.end_date, b.date) >= ?
+           WHERE (t.group_id = ? OR t.group_id IS NULL${taskClause.sql}) AND b.date <= ? AND coalesce(b.end_date, b.date) >= ?
            ORDER BY b.date, coalesce(b.start_time, ''), b.id`,
         )
-        .all(...taskGids, to, from) as Record<string, any>[];
+        .all(gid, ...taskClause.params, to, from) as Record<string, any>[];
       logRows = db
         .prepare(
           `SELECT l.* FROM v_habit_logs l JOIN bad_habits h ON h.id = l.habit_id
-           WHERE (h.group_id IN (${habitPh}) OR h.group_id IS NULL) AND l.date <= ? AND coalesce(l.end_date, l.date) >= ?
+           WHERE (h.group_id = ? OR h.group_id IS NULL${habitClause.sql}) AND l.date <= ? AND coalesce(l.end_date, l.date) >= ?
            ORDER BY l.date, coalesce(l.start_time, ''), l.id`,
         )
-        .all(...habitGids, to, from) as Record<string, any>[];
+        .all(gid, ...habitClause.params, to, from) as Record<string, any>[];
     }
     const parts = partRows.map((r): CalendarItem => ({ type: "part", taskId: r.task_id, block: mapBlock(r) }));
     const events = listEvents(db, from, to, gid, sharedIds.length ? { userId: uid, sharedGroupIds: sharedIds } : undefined).map(
@@ -273,8 +272,8 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     const { from, to } = range(c);
     const gid = c.get("groupId");
     const uid = c.get("user").id;
-    const priv = isPrivateGroup(db, gid);
-    const sharedIds = priv ? userSharedGroupIds(db, uid) : [];
+    const priv = isPersonalGroup(db, gid);
+    const sharedIds = priv ? userOtherGroupIds(db, uid) : [];
     if (priv && sharedIds.length > 0) {
       const shPh = sharedIds.map(() => "?").join(",");
       return c.json(
@@ -292,13 +291,14 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
         ),
       );
     }
-    const taskGids = visibleGroupIdsFor(db, gid, "sync_tasks");
-    const ph = taskGids.map(() => "?").join(",");
+    const sync = resolveTargetSync(db, gid);
+    const taskClause = syncedTaskClause(sync.tasks);
     return c.json(
       listTasks(
         db,
-        `(t.group_id IN (${ph}) OR t.group_id IS NULL) AND EXISTS (SELECT 1 FROM v_task_blocks b WHERE b.task_id = t.id AND b.date <= ? AND coalesce(b.end_date, b.date) >= ?) ORDER BY t.id`,
-        ...taskGids,
+        `(t.group_id = ? OR t.group_id IS NULL${taskClause.sql}) AND EXISTS (SELECT 1 FROM v_task_blocks b WHERE b.task_id = t.id AND b.date <= ? AND coalesce(b.end_date, b.date) >= ?) ORDER BY t.id`,
+        gid,
+        ...taskClause.params,
         to,
         from,
       ),

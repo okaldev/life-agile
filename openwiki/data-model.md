@@ -32,11 +32,13 @@ Dates are `YYYY-MM-DD` strings in the app time zone (`APP_TIMEZONE`, default Eur
 ### v29: per-user UI feature toggles and onboarding
 - `user_ui_prefs`: `user_id` (PK), `features_json` (`focus`, `habits`, `recurring`, `ordinary`, `birthdays` — all true by default), `onboarded_at`. Controls client-side UI visibility only.
 
-### v30: multi-tenant groups (workspaces)
-- `groups`: `id`, `name`, `kind` (`private` | `shared`), `created_by`, `created_at`. Max 2 groups per user (1 private + 1 shared).
-- `group_members`: `group_id`, `user_id`, `role` (`owner` | `member`), `sync_tasks`, `sync_habits`, `sync_recurring`, `sync_ordinary`, `sync_birthdays`, `joined_at`.
+### v30 / v35 / v36: multi-tenant workspaces and directional sync
+- `groups`: `id`, `name`, `kind` (`private` | `shared`), `is_personal` (v35, 0/1), `created_by`, `created_at`. Max 5 workspaces per user: 1 permanent `Kişisel` hub (`is_personal = 1`, cannot be closed, aggregates all workspaces) + up to 4 additional workspaces (each with its own sprints and planning, solo or shared via invite).
+- `group_members`: `group_id`, `user_id`, `role` (`owner` | `member`), legacy `sync_*` columns, `joined_at`.
+- `group_sync_rules` (v35): `user_id`, `source_group_id`, `target_group_id`, `sync_tasks`, `sync_habits`, `sync_recurring`, `sync_ordinary`, `sync_birthdays`. Primary key (`user_id`, `source_group_id`, `target_group_id`). Direct 1-hop sharing only; exposes only `user_id`'s own items from `source_group_id` into `target_group_id`.
 - `group_invites`: `id`, `group_id`, `token_hash` (unique), `created_by`, `expires_at`, `used_at`, `created_at`.
-- `group_id` added to all 13 tenant tables (`sprints`, `tasks`, `epics`, `categories`, `recurring_rules`, `calendar_events`, `event_rules`, `bad_habits`, `ordinary_presets`, `birthdays`, `retro_items`, `availability`, `activity`) and `users.active_group_id`. Existing prod data backfills into Group #1 (`Ortak`) and each user gets a `Kişisel` workspace.
+- `group_id` added to all 13 tenant tables (`sprints`, `tasks`, `epics`, `categories`, `recurring_rules`, `calendar_events`, `event_rules`, `bad_habits`, `ordinary_presets`, `birthdays`, `retro_items`, `availability`, `activity`) and `users.active_group_id`. Composite index `tasks_group_sprint` on `tasks(group_id, sprint_id)` (v35).
+- v34 (`is_work` columns) kept in `MIGRATIONS` for schema version compatibility. v36 migrates existing `is_work = 1` tasks, epics, and recurring rules into a dedicated `İş` workspace per user.
 
 ### v31: global master templates
 - `master_templates`: `id`, `kind` (`habit_good` | `habit_bad` | `recurring`), `name`, `normalized_name`, `usage_count`, `created_at`. Unique (`kind`, `normalized_name`).

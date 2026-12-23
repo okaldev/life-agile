@@ -1,4 +1,4 @@
-// Multi-tenant group (workspace) routes: list, create shared (max 1), switch, invite, join with sync flags, leave.
+// Multi-tenant workspace (group) routes: list, create (max 5), switch, invite, join, directional sync, leave/delete.
 import { Hono } from "hono";
 import type { GroupSyncFlags } from "../../../shared/types.ts";
 import type { AppEnv } from "../auth/auth.ts";
@@ -6,15 +6,14 @@ import type { Config } from "../config.ts";
 import type { DB } from "../db/db.ts";
 import {
   createGroupInvite,
-  createPrivateGroup,
-  createSharedGroup,
-  deletePrivateGroup,
+  createWorkspace,
   isGroupMember,
   joinGroupByInvite,
-  leaveSharedGroup,
+  leaveWorkspace,
   listUserGroups,
   previewGroupInvite,
-  updateGroupSync,
+  updateGroupSyncRule,
+  userPersonalGroupId,
 } from "../domain/groups.ts";
 import { body, HttpError, idParam, v } from "./common.ts";
 
@@ -38,10 +37,11 @@ export function groupRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const name = v.str(b.name, "name", 60);
     if (!name) throw new HttpError(400, "name required");
     try {
-      const group = createSharedGroup(db, c.get("user").id, name, parseSync(b.sync));
+      const sync = b.sync ? parseSync(b.sync) : undefined;
+      const group = createWorkspace(db, c.get("user").id, name, sync);
       return c.json({ group, groups: listUserGroups(db, c.get("user").id) }, 201);
     } catch (e: any) {
-      if (e?.message === "MAX_SHARED_GROUPS") throw new HttpError(409, "En fazla 1 ortak gruba katılabilirsin.");
+      if (e?.message === "MAX_GROUPS") throw new HttpError(409, "En fazla 5 çalışma alanın olabilir.");
       throw e;
     }
   });
@@ -60,7 +60,7 @@ export function groupRoutes(db: DB, cfg: Config): Hono<AppEnv> {
       const { token, expiresAt } = createGroupInvite(db, gid, c.get("user").id);
       return c.json({ url: `${cfg.publicUrl}/katil?token=${token}`, token, expiresAt }, 201);
     } catch (e: any) {
-      if (e?.message === "NOT_SHARED_GROUP") throw new HttpError(400, "Kişisel gruba davet oluşturulamaz.");
+      if (e?.message === "NOT_SHARED_GROUP") throw new HttpError(400, "Kişisel alana davet oluşturulamaz.");
       if (e?.message === "FORBIDDEN") throw new HttpError(403, "forbidden group");
       throw e;
     }
@@ -81,36 +81,23 @@ export function groupRoutes(db: DB, cfg: Config): Hono<AppEnv> {
       return c.json({ group, groups: listUserGroups(db, c.get("user").id) }, 201);
     } catch (e: any) {
       if (e?.message === "INVALID_INVITE") throw new HttpError(404, "Davet geçersiz ya da süresi dolmuş.");
-      if (e?.message === "MAX_SHARED_GROUPS") throw new HttpError(409, "En fazla 1 ortak gruba katılabilirsin.");
+      if (e?.message === "MAX_GROUPS") throw new HttpError(409, "En fazla 5 çalışma alanın olabilir.");
       throw e;
     }
   });
 
   app.patch("/groups/:id/sync", async (c) => {
-    const gid = idParam(c);
+    const targetGid = idParam(c);
+    const uid = c.get("user").id;
     const b = await body(c);
+    const sourceGid = b.sourceGroupId != null ? v.int(b.sourceGroupId, "sourceGroupId", 1, 1e9, false)! : userPersonalGroupId(db, uid);
     try {
-      const group = updateGroupSync(db, gid, c.get("user").id, parseSync(b.sync ?? b));
-      return c.json({ group, groups: listUserGroups(db, c.get("user").id) });
+      const group = updateGroupSyncRule(db, uid, sourceGid, targetGid, parseSync(b.sync ?? b));
+      return c.json({ group, groups: listUserGroups(db, uid) });
     } catch (e: any) {
       if (e?.message === "FORBIDDEN") throw new HttpError(403, "forbidden group");
-      throw e;
-    }
-  });
-
-  app.post("/groups/private", (c) => {
-    const uid = c.get("user").id;
-    const group = createPrivateGroup(db, uid);
-    return c.json({ group, groups: listUserGroups(db, uid) }, 201);
-  });
-
-  app.delete("/groups/private", (c) => {
-    const uid = c.get("user").id;
-    try {
-      const activeGroupId = deletePrivateGroup(db, uid);
-      return c.json({ activeGroupId, groups: listUserGroups(db, uid) });
-    } catch (e: any) {
-      if (e?.message === "NEED_AT_LEAST_ONE_GROUP") throw new HttpError(400, "Başka bir grubun yokken Kişisel alan kapatılamaz.");
+      if (e?.message === "SAME_GROUP") throw new HttpError(400, "Kaynak ve hedef aynı olamaz.");
+      if (e?.message === "PERSONAL_IS_HUB") throw new HttpError(400, "Kişisel alan tüm çalışma alanlarını otomatik görür.");
       throw e;
     }
   });
@@ -119,10 +106,10 @@ export function groupRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const gid = idParam(c);
     const uid = c.get("user").id;
     try {
-      const activeGroupId = leaveSharedGroup(db, gid, uid);
+      const activeGroupId = leaveWorkspace(db, gid, uid);
       return c.json({ activeGroupId, groups: listUserGroups(db, uid) });
     } catch (e: any) {
-      if (e?.message === "CANNOT_LEAVE_PRIVATE") throw new HttpError(400, "Kişisel gruptan ayrılınamaz.");
+      if (e?.message === "CANNOT_LEAVE_PERSONAL") throw new HttpError(400, "Kişisel alan kapatılamaz.");
       if (e?.message === "FORBIDDEN") throw new HttpError(403, "forbidden group");
       throw e;
     }
