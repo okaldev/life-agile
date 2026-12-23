@@ -4,6 +4,7 @@ import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { getRule, getSprint, listRules } from "../db/repo.ts";
 import { addBlock, syncTaskSchedule } from "./blocks.ts";
+import { visibleGroupIdsFor } from "./groups.ts";
 import { weekDates, weekdayIndex, weekStart } from "./time.ts";
 
 /**
@@ -57,13 +58,15 @@ export function previousSp(db: DB, rule: RecurringRule, sprintId: number): numbe
 export function generateOccurrences(db: DB, sprintId: number, fromDate = "0000-00-00", onlyRuleId?: number): number[] {
   const sprint = getSprint(db, sprintId);
   if (!sprint) return [];
-  const rules = (onlyRuleId ? [getRule(db, onlyRuleId)!] : listRules(db)).filter((r) => r && r.active);
+  const sprintGroupId = (db.prepare("SELECT group_id FROM sprints WHERE id = ?").get(sprintId) as { group_id: number | null } | undefined)?.group_id ?? null;
+  const ruleGroups = sprintGroupId != null ? visibleGroupIdsFor(db, sprintGroupId, "sync_recurring") : undefined;
+  const rules = (onlyRuleId ? [getRule(db, onlyRuleId)!] : listRules(db, ruleGroups)).filter((r) => r && r.active);
   const created: number[] = [];
   tx(db, () => {
     const insert = db.prepare(
       `INSERT INTO tasks (title, description, category_id, sprint_id, points, date, start_time, end_time,
-         recurring_rule_id, occurrence_date, created_by, created_at, updated_at, unplanned_at, priority)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 1)
+         recurring_rule_id, occurrence_date, created_by, created_at, updated_at, unplanned_at, priority, group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, ?)
        ON CONFLICT DO NOTHING`,
     );
     const assign = db.prepare("INSERT INTO task_assignees (task_id, user_id) VALUES (?, ?)");
@@ -93,6 +96,7 @@ export function generateOccurrences(db: DB, sprintId: number, fromDate = "0000-0
           now,
           now,
           sprint.status === "active" ? now : null, // a rule added mid-sprint is unplanned work
+          rule.groupId ?? sprintGroupId,
         );
         if (res.changes > 0) {
           const id = Number(res.lastInsertRowid);

@@ -56,6 +56,7 @@ export function mapEventRule(r: Row): EventRule {
     attendeeIds: ids(r.attendee_ids),
     sp: r.sp ?? null,
     ordinary: !!r.ordinary,
+    groupId: r.group_id ?? null,
   };
 }
 
@@ -198,10 +199,10 @@ export function createEventRule(db: DB, input: EventRuleInput, userId: number): 
   return tx(db, () => {
     const res = db
       .prepare(
-        `INSERT INTO event_rules (title, note, kind, ordinary, freq, weekdays_mask, start_time, end_time, start_date, created_by, sp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO event_rules (title, note, kind, ordinary, freq, weekdays_mask, start_time, end_time, start_date, created_by, sp, group_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(input.title, input.note, kind, ordinary ? 1 : 0, input.freq, input.weekdaysMask, start, end, input.startDate, userId, sp);
+      .run(input.title, input.note, kind, ordinary ? 1 : 0, input.freq, input.weekdaysMask, start, end, input.startDate, userId, sp, input.groupId ?? null);
     const id = Number(res.lastInsertRowid);
     setAttendees(db, "event_rule_attendees", id, input.attendeeIds);
     return getEventRule(db, id)!;
@@ -223,7 +224,7 @@ export function materializeEvents(db: DB, from: string, to: string, onlyRuleId?:
     // Check first, so a skipped occurrence leaves no item row behind.
     const exists = db.prepare("SELECT 1 FROM calendar_events WHERE rule_id = ? AND occurrence_date = ?");
     const insert = db.prepare(
-      "INSERT INTO calendar_events (item_id, title, note, kind, ordinary, rule_id, occurrence_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+      "INSERT INTO calendar_events (item_id, title, note, kind, ordinary, rule_id, occurrence_date, created_by, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
     );
     for (const rule of rules) {
       for (let i = 0; i <= days; i++) {
@@ -231,7 +232,7 @@ export function materializeEvents(db: DB, from: string, to: string, onlyRuleId?:
         if (date < rule.startDate || !ruleHitsDay(rule, weekdayIndex(date))) continue;
         if (exists.get(rule.id, date)) continue;
         const itemId = insertItem(db, "event", { date, startTime: rule.startTime, endTime: rule.endTime, sp: rule.ordinary ? null : rule.sp }, now);
-        const id = Number(insert.run(itemId, rule.title, rule.note, rule.kind, rule.ordinary ? 1 : 0, rule.id, date).lastInsertRowid);
+        const id = Number(insert.run(itemId, rule.title, rule.note, rule.kind, rule.ordinary ? 1 : 0, rule.id, date, rule.groupId ?? null).lastInsertRowid);
         setAttendees(db, "calendar_event_attendees", id, rule.attendeeIds);
         created.push(id);
       }

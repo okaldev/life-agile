@@ -204,6 +204,20 @@ test("group data isolation across bootstrap, calendar items, and metrics", async
     "Personal hub should exclude partner-only recurring rules",
   );
   assert.ok(!privBoot2.data.tasks.some((t: any) => t.title === "Bob Mesai"), "Personal hub should exclude Bob's recurring task occurrences");
+  // Also verify Bob's recurring task blocks do NOT appear in Alice's Personal calendar items.
+  const sFrom = sharedBoot.data.activeSprint.startDate;
+  const sTo = sharedBoot.data.activeSprint.endDate;
+  const privItems2 = await call("GET", `/api/items?from=${sFrom}&to=${sTo}`, undefined, s1, { "x-group-id": String(privId) });
+  const bobTaskIds = new Set(
+    (await call("GET", "/api/bootstrap", undefined, s2, { "x-group-id": String(sharedId) })).data.tasks
+      .filter((t: any) => t.title === "Bob Mesai")
+      .map((t: any) => t.id),
+  );
+  assert.ok(bobTaskIds.size > 0, "Bob Mesai occurrences should exist in shared group");
+  assert.ok(
+    !privItems2.data.some((it: any) => it.type === "part" && bobTaskIds.has(it.taskId)),
+    "Personal calendar items must exclude Bob's recurring task blocks",
+  );
 });
 
 test("silent master linking prevents duplicate categories, habits, and presets", async () => {

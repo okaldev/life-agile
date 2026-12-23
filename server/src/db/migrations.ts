@@ -643,4 +643,24 @@ export const MIGRATIONS: Migration[] = [
   ALTER TABLE groups ADD COLUMN icon TEXT;
   ALTER TABLE groups ADD COLUMN color TEXT;
   `,
+  // 38: backfill NULL group_id on generated recurring tasks, event_rules, and materialized calendar_events.
+  `
+  UPDATE tasks
+  SET group_id = COALESCE(
+    (SELECT group_id FROM recurring_rules WHERE id = tasks.recurring_rule_id),
+    (SELECT group_id FROM sprints WHERE id = tasks.sprint_id)
+  )
+  WHERE group_id IS NULL AND (recurring_rule_id IS NOT NULL OR sprint_id IS NOT NULL);
+
+  UPDATE event_rules
+  SET group_id = COALESCE(
+    (SELECT id FROM groups WHERE is_personal = 0 ORDER BY id LIMIT 1),
+    (SELECT g.id FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = event_rules.created_by AND g.is_personal = 1 LIMIT 1)
+  )
+  WHERE group_id IS NULL;
+
+  UPDATE calendar_events
+  SET group_id = (SELECT group_id FROM event_rules WHERE id = calendar_events.rule_id)
+  WHERE group_id IS NULL AND rule_id IS NOT NULL;
+  `,
 ];

@@ -67,6 +67,7 @@ export interface EventRule {
   /** Default SP of each new occurrence. */
   sp: number | null;
   ordinary: boolean;
+  groupId?: number | null;
 }
 
 /** Reusable preset name for ordinary daily activities ("Günlük iş"). */
