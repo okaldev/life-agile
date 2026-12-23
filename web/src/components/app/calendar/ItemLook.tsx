@@ -170,24 +170,15 @@ export function LookTitle({ l, className }: { l: Look; className?: string }) {
   );
 }
 
-/** Whose item it is: a soft person-color strip on the right edge and small photos in the top-right corner. */
-export function PersonMarks({ people, strip = true, photos = true }: { people: User[]; strip?: boolean; photos?: boolean }) {
-  if (people.length === 0) return null;
-  const bg =
-    people.length === 1
-      ? people[0].color
-      : `linear-gradient(to bottom, ${people.map((u, i) => `${u.color} ${(i * 100) / people.length}% ${((i + 1) * 100) / people.length}%`).join(", ")})`;
+/** Whose item it is: small profile photos in the top-right corner. */
+export function PersonMarks({ people, photos = true }: { people: User[]; strip?: boolean; photos?: boolean }) {
+  if (people.length === 0 || !photos) return null;
   return (
-    <>
-      {strip && <span className="pointer-events-none absolute inset-y-0 right-0 w-[3px] opacity-70" style={{ background: bg }} aria-hidden />}
-      {photos && (
-        <span className="pointer-events-none absolute top-0.5 right-1.5 hidden -space-x-1 @[64px]:flex" aria-hidden>
-          {people.map((u) => (
-            <UserAvatar key={u.id} user={u} className="size-3.5 text-[7px] ring-1 ring-background" />
-          ))}
-        </span>
-      )}
-    </>
+    <span className="pointer-events-none absolute top-0.5 right-1 hidden -space-x-1 @[64px]:flex" aria-hidden>
+      {people.map((u) => (
+        <UserAvatar key={u.id} user={u} className="size-3.5 text-[7px] ring-1 ring-background" />
+      ))}
+    </span>
   );
 }
 
