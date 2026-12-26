@@ -112,7 +112,7 @@ test("MCP protocol handshake, tools/list safe mode, and error handling", async (
 
   const list = await (await mcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, token)).json();
   const names = (list.result.tools as { name: string }[]).map((t) => t.name);
-  assert.equal(names.length, 31);
+  assert.equal(names.length, 46);
   // Safe mode: no delete or sprint lifecycle transition tools.
   assert.ok(!names.some((n) => n.startsWith("delete_") || n.includes("finish_planning") || n.includes("start_planning")));
 
@@ -429,4 +429,131 @@ test("MCP read tools default to the authenticated user and support userId/allUse
   assert.equal(eceTasks.data.length, 2);
   const allTasks = await callTool(token, "list_tasks", { scope: "backlog", allUsers: true });
   assert.equal(allTasks.data.length, 3);
+});
+
+test("MCP supports multi-workspace groupId, vision board, birthdays, habits CRUD, ordinary events, focus, and suggest", async () => {
+  const { api, eceCookie, callTool } = setup();
+  const { token } = (await (await api("POST", "/api/me/tokens", { name: "MultiWS" })).json()) as { token: string };
+
+  // Create a second workspace for Ada via HTTP API
+  const wsRes = await api("POST", "/api/groups", { name: "İş" });
+  assert.equal(wsRes.status, 201);
+  const { group: workGroup } = (await wsRes.json()) as { group: { id: number; name: string } };
+
+  // Also create a workspace only Ece belongs to (to verify 403 isolation)
+  const eceWsRes = await api("POST", "/api/groups", { name: "Ece Özel" }, eceCookie);
+  assert.equal(eceWsRes.status, 201);
+  const { group: eceGroup } = (await eceWsRes.json()) as { group: { id: number } };
+
+  // list_workspaces returns Ada's workspaces
+  const wsList = await callTool(token, "list_workspaces");
+  assert.equal(wsList.isError, false);
+  const personalGroup = (wsList.data.groups as { id: number; isPersonal: boolean }[]).find((g) => g.isPersonal)!;
+  assert.ok(personalGroup);
+  assert.ok(wsList.data.groups.some((g: { id: number }) => g.id === workGroup.id));
+
+  // Forbidden groupId returns tool error
+  const forbidden = await callTool(token, "get_overview", { groupId: eceGroup.id });
+  assert.equal(forbidden.isError, true);
+  assert.match(forbidden.text, /forbidden group/i);
+
+  // Create task in workGroup and verify isolation via groupId
+  const workTask = await callTool(token, "create_task", { title: "Q4 sunumu", groupId: workGroup.id });
+  assert.equal(workTask.isError, false);
+  assert.equal(workTask.data.groupId, workGroup.id);
+
+  const workOverview = await callTool(token, "get_overview", { groupId: workGroup.id });
+  assert.equal(workOverview.isError, false);
+  assert.equal(workOverview.data.activeGroupId, workGroup.id);
+  assert.ok(Array.isArray(workOverview.data.groups));
+
+  // Move task to personalGroup with update_task(groupId)
+  const moved = await callTool(token, "update_task", { taskId: workTask.data.id, groupId: personalGroup.id });
+  assert.equal(moved.isError, false);
+  assert.equal(moved.data.groupId, personalGroup.id);
+
+  // Vision Board: create note, list, update
+  const vNote = await callTool(token, "create_vision_item", {
+    kind: "note",
+    title: "2027 Hedefleri",
+    body: "Daha fazla koşu",
+    groupId: personalGroup.id,
+  });
+  assert.equal(vNote.isError, false);
+  const vUpd = await callTool(token, "update_vision_item", {
+    itemId: vNote.data.id,
+    body: "Haftada 3 gün koşu",
+    groupId: personalGroup.id,
+  });
+  assert.equal(vUpd.isError, false);
+  assert.equal(vUpd.data.body, "Haftada 3 gün koşu");
+  const vList = await callTool(token, "list_vision_items", { groupId: personalGroup.id });
+  assert.equal(vList.isError, false);
+  assert.equal(vList.data.length, 1);
+
+  // Birthdays: create, update, list
+  const bday = await callTool(token, "create_birthday", {
+    name: "Deniz",
+    month: 5,
+    day: 14,
+    year: 1995,
+    groupId: personalGroup.id,
+  });
+  assert.equal(bday.isError, false);
+  const bdayId = bday.data[0].id;
+  const bdayUpd = await callTool(token, "update_birthday", { birthdayId: bdayId, note: "Pasta al" });
+  assert.equal(bdayUpd.isError, false);
+  const bdays = await callTool(token, "list_birthdays", { groupId: personalGroup.id });
+  assert.equal(bdays.isError, false);
+  assert.equal(bdays.data[0].note, "Pasta al");
+
+  // Ordinary presets & ordinary calendar event
+  const presets = await callTool(token, "list_ordinary_presets", { groupId: personalGroup.id });
+  assert.equal(presets.isError, false);
+  assert.ok(presets.data.length > 0);
+  const ordEv = await callTool(token, "create_calendar_event", {
+    title: "Yemek hazırlamak",
+    date: "2026-12-20",
+    ordinary: true,
+    status: "done",
+    groupId: personalGroup.id,
+  });
+  assert.equal(ordEv.isError, false);
+  assert.equal(ordEv.data[0].ordinary, true);
+  assert.equal(ordEv.data[0].status, "done");
+
+  // Habits CRUD & member target
+  const habit = await callTool(token, "create_habit", {
+    name: "Kitap oku",
+    kind: "good",
+    targetPeriod: "week",
+    targetCount: 5,
+    targetUnit: "count",
+    groupId: personalGroup.id,
+  });
+  assert.equal(habit.isError, false);
+  const habitUpd = await callTool(token, "update_habit", { habitId: habit.data.id, color: "#10b981" });
+  assert.equal(habitUpd.isError, false);
+  const habitMem = await callTool(token, "set_habit_member", {
+    habitId: habit.data.id,
+    targetPeriod: "week",
+    targetCount: 6,
+    targetUnit: "count",
+  });
+  assert.equal(habitMem.isError, false);
+
+  // Focus read-only tools
+  const focusCur = await callTool(token, "get_focus_current");
+  assert.equal(focusCur.isError, false);
+  assert.equal(focusCur.data, null);
+  const focusStats = await callTool(token, "get_focus_stats");
+  assert.equal(focusStats.isError, false);
+  const focusRange = await callTool(token, "list_focus_range", { from: "2026-12-01", to: "2026-12-20" });
+  assert.equal(focusRange.isError, false);
+  assert.ok(Array.isArray(focusRange.data.days));
+
+  // Suggest metadata
+  const sug = await callTool(token, "suggest_task_metadata", { title: "Q4 sunumu", groupId: personalGroup.id });
+  assert.equal(sug.isError, false);
+  assert.ok("source" in sug.data);
 });

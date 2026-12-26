@@ -46,20 +46,28 @@ Life Agile supports two authentication methods for `/mcp`:
 }
 ```
 
-## Safe mode, user scoping, and live sync
+## Safe mode, workspace scoping, user scoping, and live sync
 
 - Every MCP tool dispatches through the internal Hono domain router (`server/src/app.ts`).
 - Mutations run the same validation, transactions, task history, activity log, partner push hooks, and SSE broadcasts as the web app. Open browser tabs update live.
-- User-scoped read tools (`get_today`, `list_tasks`, `list_calendar_items`, `get_habit_stats`, `get_sprint_report`, `get_metrics`, `list_recurring_rules`) default to the authenticated token owner. Pass `userId` / `assigneeId` to inspect another user, or `allUsers: true` for everyone.
-- Safe mode excludes permanent deletes (`DELETE` routes) and sprint lifecycle transitions (`planning/start`, `planning/finish`, `planning/cancel`, `planning/schedule`). Task cancellation (`cancelled: true`) and item status marking (`planned`/`done`/`missed`) remain available.
+- **Workspace scoping (`groupId`):** Workspace-scoped tools default to the authenticated user's active workspace (`users.active_group_id`). Call `list_workspaces` to see all workspaces and pass `groupId` on any workspace-scoped tool to target a specific workspace without changing the web UI's active workspace. Non-member `groupId` values return `403 forbidden group`.
+- **Multi-workspace active sprints:** `get_today` and `list_tasks(scope: "active")` use `activeSprintIds` so tasks from synced or aggregated workspaces appear in Personal hub and shared workspaces.
+- **User scoping:** User-scoped read tools (`get_today`, `list_tasks`, `list_calendar_items`, `get_habit_stats`, `get_sprint_report`, `get_metrics`, `list_recurring_rules`, `get_focus_stats`) default to the authenticated token owner. Pass `userId` / `assigneeId` to inspect another user, or `allUsers: true` for everyone (where supported).
+- **Safe mode:** Excludes permanent deletes (`DELETE` routes), workspace leave/delete, and sprint lifecycle transitions (`planning/start`, `planning/finish`, `planning/cancel`, `planning/schedule`). Task cancellation (`cancelled: true`), habit archiving (`archived: true`), and item status marking (`planned`/`done`/`missed`) remain available.
 
-## Tools (31)
+## Maintenance rule
+
+When you add or change a user-facing HTTP route, entity field, or workspace/user scoping rule, update `server/src/mcp/tools.ts`, the internal MCP router in `server/src/app.ts`, `server/test/mcp.test.ts`, and this page in the same commit.
+
+## Tools (46)
 
 | Group | Tools |
 |---|---|
-| Overview & Today | `get_overview`, `get_today` |
-| Tasks & Backlog | `list_tasks`, `get_task`, `create_task`, `update_task`, `add_task_block`, `update_task_block`, `add_checklist_item`, `update_checklist_item`, `add_task_comment` |
-| Calendar & Availability | `list_calendar_items`, `create_calendar_event`, `update_calendar_event`, `set_availability` |
-| Habits | `list_habits`, `get_habit_stats`, `log_habit`, `update_habit_log` |
-| Sprints, Epics & Metrics | `list_sprints`, `get_sprint_report`, `get_metrics`, `list_retro_items`, `add_retro_item`, `list_epics`, `create_epic`, `update_epic` |
+| Workspaces, Overview & Today | `list_workspaces`, `get_overview`, `get_today` |
+| Tasks & Backlog | `list_tasks`, `get_task`, `create_task`, `update_task`, `suggest_task_metadata`, `add_task_block`, `update_task_block`, `add_checklist_item`, `update_checklist_item`, `add_task_comment` |
+| Calendar, Availability, Birthdays & Presets | `list_calendar_items`, `create_calendar_event`, `update_calendar_event`, `set_availability`, `list_ordinary_presets`, `list_birthdays`, `create_birthday`, `update_birthday` |
+| Habits | `list_habits`, `create_habit`, `update_habit`, `set_habit_member`, `get_habit_stats`, `log_habit`, `update_habit_log` |
+| Sprints, Epics, Retro & Metrics | `list_sprints`, `get_sprint_report`, `get_metrics`, `list_retro_items`, `add_retro_item`, `list_epics`, `create_epic`, `update_epic` |
+| Vision Board | `list_vision_items`, `create_vision_item`, `update_vision_item` |
+| Focus Sessions | `get_focus_current`, `get_focus_stats`, `list_focus_range` |
 | Recurring & Categories | `list_recurring_rules`, `create_recurring_rule`, `list_categories`, `create_category` |

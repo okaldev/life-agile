@@ -2,7 +2,7 @@
 import type { CalendarItem, RecurringRule, Task, User } from "../../../shared/types.ts";
 import { today } from "../domain/time.ts";
 
-export type InternalCall = (method: string, path: string, payload?: unknown) => Promise<unknown>;
+export type InternalCall = (method: string, path: string, payload?: unknown, groupId?: number) => Promise<unknown>;
 
 export class ToolError extends Error {
   constructor(message: string) {
@@ -24,6 +24,11 @@ function reqInt(args: Record<string, unknown>, key: string): number {
   const n = args[key];
   if (typeof n !== "number" || !Number.isInteger(n) || n <= 0) throw new ToolError(`${key} must be a positive integer`);
   return n;
+}
+
+function optGroupId(args: Record<string, unknown>): number | undefined {
+  if (args.groupId === undefined || args.groupId === null) return undefined;
+  return reqInt(args, "groupId");
 }
 
 function reqStr(args: Record<string, unknown>, key: string): string {
@@ -70,25 +75,50 @@ const SP_SCHEMA = {
   description: "Story points (0, 0.5, 1, 2, 3, 4, 5, or null).",
 };
 
+const GROUP_ID_SCHEMA = {
+  type: "integer",
+  description: "Optional workspace (group) ID (see list_workspaces; defaults to your active workspace).",
+};
+
 export const MCP_TOOLS: McpTool[] = [
-  // --- Overview & Today (2) ---
+  // --- Workspaces, Overview & Today (3) ---
+  {
+    name: "list_workspaces",
+    description: "List all workspaces (groups) the authenticated user belongs to, including activeGroupId and sync settings.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async run(_args, { call }) {
+      return call("GET", "/groups");
+    },
+  },
   {
     name: "get_overview",
     description:
-      "Get workspace overview: current user, users, categories, epics, habits, active sprint, planned sprint, today's date, and timezone.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    async run(_args, { call }) {
-      const b = (await call("GET", "/bootstrap")) as Record<string, unknown>;
+      "Get workspace overview: current user, workspaces, users, categories, epics, habits, birthdays, ordinary presets, active/planned sprints, today's date, and timezone.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupId: GROUP_ID_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const gid = optGroupId(args);
+      const b = (await call("GET", "/bootstrap", undefined, gid)) as Record<string, unknown>;
       return {
         me: b.me,
+        activeGroupId: b.activeGroupId,
+        groups: b.groups,
         users: b.users,
         today: b.today,
         timeZone: b.timeZone,
         activeSprint: b.activeSprint,
+        activeSprintIds: b.activeSprintIds,
         plannedSprint: b.plannedSprint,
         categories: b.categories,
         epics: b.epics,
         habits: b.habits,
+        birthdays: b.birthdays,
+        ordinaryPresets: b.ordinaryPresets,
         recurringRuleCount: Array.isArray(b.recurringRules) ? b.recurringRules.length : 0,
         openTaskCount: Array.isArray(b.tasks) ? b.tasks.length : 0,
       };
@@ -104,17 +134,24 @@ export const MCP_TOOLS: McpTool[] = [
         date: { type: "string", description: "Optional YYYY-MM-DD date (defaults to today in app timezone)." },
         userId: { type: "integer", description: "Optional user ID (defaults to the authenticated user)." },
         allUsers: { type: "boolean", description: "Set true to include all users (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       additionalProperties: false,
     },
     async run(args, { user, call }) {
       const d = typeof args.date === "string" && args.date ? args.date : today();
       const uid = targetUser(args, user.id, "userId");
+      const gid = optGroupId(args);
       const [rawItems, rawAvailability, calTasks, b] = await Promise.all([
-        call("GET", `/items${qs({ from: d, to: d })}`) as Promise<CalendarItem[]>,
-        call("GET", `/availability${qs({ from: d, to: d })}`) as Promise<{ userId: number }[]>,
-        call("GET", `/calendar${qs({ from: d, to: d })}`) as Promise<Task[]>,
-        call("GET", "/bootstrap") as Promise<{ activeSprint: { id: number } | null; tasks: Task[] }>,
+        call("GET", `/items${qs({ from: d, to: d })}`, undefined, gid) as Promise<CalendarItem[]>,
+        call("GET", `/availability${qs({ from: d, to: d })}`, undefined, gid) as Promise<{ userId: number }[]>,
+        call("GET", `/calendar${qs({ from: d, to: d })}`, undefined, gid) as Promise<Task[]>,
+        call("GET", "/bootstrap", undefined, gid) as Promise<{
+          activeGroupId: number;
+          activeSprint: { id: number } | null;
+          activeSprintIds?: number[];
+          tasks: Task[];
+        }>,
       ]);
       const tasksById = new Map<number, Task>();
       for (const t of b.tasks) tasksById.set(t.id, t);
@@ -122,19 +159,30 @@ export const MCP_TOOLS: McpTool[] = [
 
       const items = filterCalendarItems(rawItems, tasksById, uid);
       const availability = uid === null ? rawAvailability : rawAvailability.filter((a) => a.userId === uid);
-      const activeTasks = b.activeSprint
-        ? b.tasks.filter(
-            (t) =>
-              t.sprintId === b.activeSprint!.id &&
-              !t.cancelledAt &&
-              t.status !== "done" &&
-              (uid === null || t.assigneeIds.includes(uid)),
-          )
-        : [];
+      const activeIds = new Set<number>(
+        Array.isArray(b.activeSprintIds) && b.activeSprintIds.length > 0
+          ? b.activeSprintIds
+          : b.activeSprint
+            ? [b.activeSprint.id]
+            : [],
+      );
+      const activeTasks =
+        activeIds.size > 0
+          ? b.tasks.filter(
+              (t) =>
+                t.sprintId != null &&
+                activeIds.has(t.sprintId) &&
+                !t.cancelledAt &&
+                t.status !== "done" &&
+                (uid === null || t.assigneeIds.includes(uid)),
+            )
+          : [];
       return {
         date: d,
+        activeGroupId: b.activeGroupId,
         filteredUserId: uid,
         activeSprint: b.activeSprint,
+        activeSprintIds: [...activeIds],
         items,
         availability,
         openSprintTasks: activeTasks,
@@ -142,7 +190,7 @@ export const MCP_TOOLS: McpTool[] = [
     },
   },
 
-  // --- Tasks & Backlog (9) ---
+  // --- Tasks & Backlog (10) ---
   {
     name: "list_tasks",
     description:
@@ -163,26 +211,40 @@ export const MCP_TOOLS: McpTool[] = [
         categoryId: { type: "integer", description: "Filter by category ID." },
         query: { type: "string", description: "Case-insensitive text search in title and description." },
         includeCancelled: { type: "boolean", description: "Include cancelled tasks (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       additionalProperties: false,
     },
     async run(args, { user, call }) {
+      const gid = optGroupId(args);
       let tasks: Task[];
       if (typeof args.sprintId === "number") {
-        tasks = (await call("GET", `/sprints/${reqInt(args, "sprintId")}/tasks`)) as Task[];
+        tasks = (await call("GET", `/sprints/${reqInt(args, "sprintId")}/tasks`, undefined, gid)) as Task[];
       } else {
         const scope = typeof args.scope === "string" ? args.scope : "active";
         if (scope === "backlog") {
-          tasks = (await call("GET", "/tasks?backlog=1")) as Task[];
+          tasks = (await call("GET", "/tasks?backlog=1", undefined, gid)) as Task[];
         } else {
-          const b = (await call("GET", "/bootstrap")) as {
+          const b = (await call("GET", "/bootstrap", undefined, gid)) as {
             activeSprint: { id: number } | null;
+            activeSprintIds?: number[];
             plannedSprint: { id: number } | null;
             tasks: Task[];
           };
-          if (scope === "all") tasks = b.tasks;
-          else if (scope === "planned") tasks = b.plannedSprint ? b.tasks.filter((t) => t.sprintId === b.plannedSprint!.id) : [];
-          else tasks = b.activeSprint ? b.tasks.filter((t) => t.sprintId === b.activeSprint!.id) : [];
+          if (scope === "all") {
+            tasks = b.tasks;
+          } else if (scope === "planned") {
+            tasks = b.plannedSprint ? b.tasks.filter((t) => t.sprintId === b.plannedSprint!.id) : [];
+          } else {
+            const activeIds = new Set<number>(
+              Array.isArray(b.activeSprintIds) && b.activeSprintIds.length > 0
+                ? b.activeSprintIds
+                : b.activeSprint
+                  ? [b.activeSprint.id]
+                  : [],
+            );
+            tasks = activeIds.size > 0 ? b.tasks.filter((t) => t.sprintId != null && activeIds.has(t.sprintId)) : [];
+          }
         }
       }
       const uid = targetUser(args, user.id, "assigneeId");
@@ -238,11 +300,13 @@ export const MCP_TOOLS: McpTool[] = [
         startTime: { type: ["string", "null"], description: "Start time HH:MM (requires date)." },
         endTime: { type: ["string", "null"], description: "End time HH:MM (requires startTime)." },
         unplanned: { type: "boolean", description: "Mark as unplanned task in active sprint." },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["title"],
       additionalProperties: false,
     },
     async run(args, { user, call }) {
+      const gid = optGroupId(args);
       const payload = pick(args, [
         "title",
         "description",
@@ -258,14 +322,16 @@ export const MCP_TOOLS: McpTool[] = [
         "startTime",
         "endTime",
         "unplanned",
+        "groupId",
       ]);
       if (!payload.assigneeIds) payload.assigneeIds = [user.id];
-      return call("POST", "/tasks", payload);
+      return call("POST", "/tasks", payload, gid);
     },
   },
   {
     name: "update_task",
-    description: "Update a task (status, fields, assignees, move between sprint and backlog, or cancel with cancelled: true).",
+    description:
+      "Update a task (status, fields, assignees, move between workspaces with groupId, move between sprint and backlog, or cancel with cancelled: true).",
     inputSchema: {
       type: "object",
       properties: {
@@ -283,6 +349,7 @@ export const MCP_TOOLS: McpTool[] = [
         progressManual: { type: ["integer", "null"], minimum: 0, maximum: 100 },
         unplanned: { type: "boolean" },
         cancelled: { type: "boolean", description: "Set true to cancel the task, false to restore it." },
+        groupId: { type: "integer", description: "Move the task to another workspace (group) ID." },
       },
       required: ["taskId"],
       additionalProperties: false,
@@ -303,8 +370,28 @@ export const MCP_TOOLS: McpTool[] = [
         "progressManual",
         "unplanned",
         "cancelled",
+        "groupId",
       ]);
       return call("PATCH", `/tasks/${id}`, payload);
+    },
+  },
+  {
+    name: "suggest_task_metadata",
+    description: "Suggest categoryId, newCategory, sp, and epicId for a task title and description.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Task title." },
+        description: { type: "string", description: "Optional task description." },
+        taskId: { type: "integer", description: "Optional existing task ID to exclude from similarity search." },
+        groupId: GROUP_ID_SCHEMA,
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const gid = optGroupId(args);
+      return call("POST", "/suggest", pick(args, ["title", "description", "taskId"]), gid);
     },
   },
   {
@@ -401,7 +488,7 @@ export const MCP_TOOLS: McpTool[] = [
     },
   },
 
-  // --- Calendar & Availability (4) ---
+  // --- Calendar, Availability, Birthdays & Ordinary Presets (8) ---
   {
     name: "list_calendar_items",
     description:
@@ -413,17 +500,19 @@ export const MCP_TOOLS: McpTool[] = [
         to: { type: "string", description: "End date YYYY-MM-DD." },
         userId: { type: "integer", description: "Optional user ID (defaults to the authenticated user)." },
         allUsers: { type: "boolean", description: "Set true to include all users (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["from", "to"],
       additionalProperties: false,
     },
     async run(args, { user, call }) {
       const uid = targetUser(args, user.id, "userId");
+      const gid = optGroupId(args);
       const q = qs({ from: reqStr(args, "from"), to: reqStr(args, "to") });
       const [rawItems, rawAvailability, calTasks] = await Promise.all([
-        call("GET", `/items${q}`) as Promise<CalendarItem[]>,
-        call("GET", `/availability${q}`) as Promise<{ userId: number }[]>,
-        call("GET", `/calendar${q}`) as Promise<Task[]>,
+        call("GET", `/items${q}`, undefined, gid) as Promise<CalendarItem[]>,
+        call("GET", `/availability${q}`, undefined, gid) as Promise<{ userId: number }[]>,
+        call("GET", `/calendar${q}`, undefined, gid) as Promise<Task[]>,
       ]);
       const tasksById = new Map<number, Task>(calTasks.map((t) => [t.id, t]));
       return {
@@ -435,7 +524,7 @@ export const MCP_TOOLS: McpTool[] = [
   },
   {
     name: "create_calendar_event",
-    description: "Create a one-off or repeating calendar event.",
+    description: "Create a one-off, ordinary (routine), or repeating calendar event.",
     inputSchema: {
       type: "object",
       properties: {
@@ -445,9 +534,12 @@ export const MCP_TOOLS: McpTool[] = [
         startTime: { type: ["string", "null"], description: "HH:MM." },
         endTime: { type: ["string", "null"], description: "HH:MM." },
         kind: { type: "string", enum: ["meet", "guest", "out", "busy", "other"], description: "Default: other." },
+        ordinary: { type: "boolean", description: "Set true for an ordinary daily activity (no SP)." },
+        status: { type: "string", enum: ["planned", "done", "missed"], description: "Optional initial status." },
         note: { type: "string" },
         attendeeIds: { type: "array", items: { type: "integer" }, description: "Default: [current user]." },
         sp: SP_SCHEMA,
+        groupId: GROUP_ID_SCHEMA,
         repeat: {
           type: "object",
           properties: {
@@ -462,10 +554,26 @@ export const MCP_TOOLS: McpTool[] = [
       additionalProperties: false,
     },
     async run(args, { call }) {
+      const gid = optGroupId(args);
       return call(
         "POST",
         "/calendar-events",
-        pick(args, ["title", "date", "endDate", "startTime", "endTime", "kind", "note", "attendeeIds", "sp", "repeat"]),
+        pick(args, [
+          "title",
+          "date",
+          "endDate",
+          "startTime",
+          "endTime",
+          "kind",
+          "ordinary",
+          "status",
+          "note",
+          "attendeeIds",
+          "sp",
+          "groupId",
+          "repeat",
+        ]),
+        gid,
       );
     },
   },
@@ -517,21 +625,162 @@ export const MCP_TOOLS: McpTool[] = [
       return call("PUT", "/availability", pick(args, ["date", "kind", "note", "userId"]));
     },
   },
-
-  // --- Habits (4) ---
   {
-    name: "list_habits",
-    description: "List good and bad habits.",
+    name: "list_ordinary_presets",
+    description: "List ordinary daily activity presets visible in the workspace.",
     inputSchema: {
       type: "object",
       properties: {
-        includeArchived: { type: "boolean", description: "Include archived habits (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       additionalProperties: false,
     },
     async run(args, { call }) {
-      const list = (await call("GET", "/habits")) as { archivedAt: string | null }[];
+      return call("GET", "/ordinary-presets", undefined, optGroupId(args));
+    },
+  },
+  {
+    name: "list_birthdays",
+    description: "List birthdays visible in the workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupId: GROUP_ID_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      return call("GET", "/birthdays", undefined, optGroupId(args));
+    },
+  },
+  {
+    name: "create_birthday",
+    description: "Add a birthday entry to the workspace calendar.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Person name (max 80 chars)." },
+        month: { type: "integer", minimum: 1, maximum: 12 },
+        day: { type: "integer", minimum: 1, maximum: 31 },
+        year: { type: ["integer", "null"], minimum: 1900, maximum: 2100 },
+        note: { type: "string", description: "Optional note (max 200 chars)." },
+        groupId: GROUP_ID_SCHEMA,
+      },
+      required: ["name", "month", "day"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      return call("POST", "/birthdays", pick(args, ["name", "month", "day", "year", "note"]), optGroupId(args));
+    },
+  },
+  {
+    name: "update_birthday",
+    description: "Update an existing birthday entry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        birthdayId: { type: "integer" },
+        name: { type: "string" },
+        month: { type: "integer", minimum: 1, maximum: 12 },
+        day: { type: "integer", minimum: 1, maximum: 31 },
+        year: { type: ["integer", "null"], minimum: 1900, maximum: 2100 },
+        note: { type: "string" },
+      },
+      required: ["birthdayId"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const id = reqInt(args, "birthdayId");
+      return call("PATCH", `/birthdays/${id}`, pick(args, ["name", "month", "day", "year", "note"]));
+    },
+  },
+
+  // --- Habits (7) ---
+  {
+    name: "list_habits",
+    description: "List good and bad habits visible in the workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeArchived: { type: "boolean", description: "Include archived habits (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const list = (await call("GET", "/habits", undefined, optGroupId(args))) as { archivedAt: string | null }[];
       return args.includeArchived ? list : list.filter((h) => !h.archivedAt);
+    },
+  },
+  {
+    name: "create_habit",
+    description: "Create a good or bad habit in a workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Habit name (max 60 chars)." },
+        kind: { type: "string", enum: ["good", "bad"], description: "Habit kind (default: bad)." },
+        color: { type: "string", description: "Hex color." },
+        counter: { type: "boolean", description: "Enable counter-based quantity logging." },
+        targetPeriod: { type: "string", enum: ["day", "week", "month"], description: "Target period." },
+        targetCount: { type: ["integer", "null"], minimum: 0, description: "Target count or limit." },
+        targetUnit: { type: "string", enum: ["count", "minutes"], description: "Target unit." },
+        memberIds: { type: "array", items: { type: "integer" }, description: "Member user IDs (default: [current user])." },
+        groupId: GROUP_ID_SCHEMA,
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const gid = optGroupId(args);
+      return call(
+        "POST",
+        "/habits",
+        pick(args, ["name", "kind", "color", "counter", "targetPeriod", "targetCount", "targetUnit", "memberIds", "groupId"]),
+        gid,
+      );
+    },
+  },
+  {
+    name: "update_habit",
+    description: "Update a habit's name, kind, color, counter mode, default SP, or archive state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        habitId: { type: "integer" },
+        name: { type: "string" },
+        kind: { type: "string", enum: ["good", "bad"] },
+        color: { type: "string" },
+        archived: { type: "boolean" },
+        sp: SP_SCHEMA,
+        counter: { type: "boolean" },
+      },
+      required: ["habitId"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const id = reqInt(args, "habitId");
+      return call("PATCH", `/habits/${id}`, pick(args, ["name", "kind", "color", "archived", "sp", "counter"]));
+    },
+  },
+  {
+    name: "set_habit_member",
+    description: "Join a habit or update a member's personal target (period, count, unit).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        habitId: { type: "integer" },
+        userId: { type: "integer", description: "Optional user ID (default: current user)." },
+        targetPeriod: { type: "string", enum: ["day", "week", "month"] },
+        targetCount: { type: ["integer", "null"], minimum: 0 },
+        targetUnit: { type: "string", enum: ["count", "minutes"] },
+      },
+      required: ["habitId"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const id = reqInt(args, "habitId");
+      return call("PUT", `/habits/${id}/member`, pick(args, ["userId", "targetPeriod", "targetCount", "targetUnit"]));
     },
   },
   {
@@ -543,13 +792,14 @@ export const MCP_TOOLS: McpTool[] = [
       properties: {
         userId: { type: "integer", description: "Optional user ID filter (defaults to the authenticated user)." },
         allUsers: { type: "boolean", description: "Set true to include all users (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       additionalProperties: false,
     },
     async run(args, { user, call }) {
       const uid = targetUser(args, user.id, "userId");
       const q = uid !== null ? qs({ userId: uid }) : "";
-      return call("GET", `/habit-stats${q}`);
+      return call("GET", `/habit-stats${q}`, undefined, optGroupId(args));
     },
   },
   {
@@ -567,6 +817,7 @@ export const MCP_TOOLS: McpTool[] = [
         status: { type: "string", enum: ["planned", "done", "missed"], description: "Default: done. Bad habits only allow done." },
         sp: SP_SCHEMA,
         quantity: { type: "integer", minimum: 1, description: "Quantity for counter-based habits (default: 1)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["habitId"],
       additionalProperties: false,
@@ -574,7 +825,7 @@ export const MCP_TOOLS: McpTool[] = [
     async run(args, { call }) {
       const payload = pick(args, ["habitId", "date", "userId", "startTime", "endTime", "note", "status", "sp", "quantity"]);
       if (!payload.date) payload.date = today();
-      return call("POST", "/habit-logs", payload);
+      return call("POST", "/habit-logs", payload, optGroupId(args));
     },
   },
   {
@@ -605,10 +856,16 @@ export const MCP_TOOLS: McpTool[] = [
   // --- Sprints, Epics, Retro & Metrics (8) ---
   {
     name: "list_sprints",
-    description: "List all sprints with member targets and SP statistics.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    async run(_args, { call }) {
-      return call("GET", "/sprints");
+    description: "List all sprints in a workspace with member targets and SP statistics.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupId: GROUP_ID_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      return call("GET", "/sprints", undefined, optGroupId(args));
     },
   },
   {
@@ -621,6 +878,7 @@ export const MCP_TOOLS: McpTool[] = [
         sprintId: { type: "integer" },
         userId: { type: "integer", description: "Optional user ID filter (defaults to the authenticated user)." },
         allUsers: { type: "boolean", description: "Set true to include all users (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["sprintId"],
       additionalProperties: false,
@@ -629,7 +887,7 @@ export const MCP_TOOLS: McpTool[] = [
       const id = reqInt(args, "sprintId");
       const uid = targetUser(args, user.id, "userId");
       const q = uid !== null ? qs({ userId: uid }) : "";
-      return call("GET", `/sprints/${id}/report${q}`);
+      return call("GET", `/sprints/${id}/report${q}`, undefined, optGroupId(args));
     },
   },
   {
@@ -641,13 +899,14 @@ export const MCP_TOOLS: McpTool[] = [
       properties: {
         userId: { type: "integer", description: "Optional user ID filter (defaults to the authenticated user)." },
         allUsers: { type: "boolean", description: "Set true to include all users (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       additionalProperties: false,
     },
     async run(args, { user, call }) {
       const uid = targetUser(args, user.id, "userId");
       const q = uid !== null ? qs({ userId: uid }) : "";
-      return call("GET", `/metrics${q}`);
+      return call("GET", `/metrics${q}`, undefined, optGroupId(args));
     },
   },
   {
@@ -657,12 +916,13 @@ export const MCP_TOOLS: McpTool[] = [
       type: "object",
       properties: {
         sprintId: { type: "integer" },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["sprintId"],
       additionalProperties: false,
     },
     async run(args, { call }) {
-      return call("GET", `/retro/${reqInt(args, "sprintId")}`);
+      return call("GET", `/retro/${reqInt(args, "sprintId")}`, undefined, optGroupId(args));
     },
   },
   {
@@ -674,37 +934,46 @@ export const MCP_TOOLS: McpTool[] = [
         sprintId: { type: "integer" },
         kind: { type: "string", enum: ["good", "bad", "try"] },
         text: { type: "string" },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["sprintId", "kind", "text"],
       additionalProperties: false,
     },
     async run(args, { call }) {
-      return call("POST", `/retro/${reqInt(args, "sprintId")}`, pick(args, ["kind", "text"]));
+      return call("POST", `/retro/${reqInt(args, "sprintId")}`, pick(args, ["kind", "text"]), optGroupId(args));
     },
   },
   {
     name: "list_epics",
-    description: "List all epics with task and story point progress.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    async run(_args, { call }) {
-      return call("GET", "/epics");
+    description: "List all epics in a workspace with task and story point progress.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupId: GROUP_ID_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      return call("GET", "/epics", undefined, optGroupId(args));
     },
   },
   {
     name: "create_epic",
-    description: "Create a new epic.",
+    description: "Create a new epic in a workspace.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string" },
         description: { type: "string" },
         color: { type: "string", description: "Hex color like #6366f1." },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["title"],
       additionalProperties: false,
     },
     async run(args, { call }) {
-      return call("POST", "/epics", pick(args, ["title", "description", "color"]));
+      const gid = optGroupId(args);
+      return call("POST", "/epics", pick(args, ["title", "description", "color", "groupId"]), gid);
     },
   },
   {
@@ -727,6 +996,133 @@ export const MCP_TOOLS: McpTool[] = [
     },
   },
 
+  // --- Vision Board (3) ---
+  {
+    name: "list_vision_items",
+    description: "List vision board items (notes, images, epic cards) in a workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupId: GROUP_ID_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      return call("GET", "/vision", undefined, optGroupId(args));
+    },
+  },
+  {
+    name: "create_vision_item",
+    description: "Add a note or epic card to a workspace vision board.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["note", "epic"], description: "Item kind: note or epic." },
+        title: { type: "string", description: "Card title (max 200 chars)." },
+        body: { type: "string", description: "Note body text (max 10000 chars)." },
+        color: { type: "string", description: "Optional color token or hex." },
+        epicId: { type: "integer", description: "Epic ID (required when kind is epic)." },
+        x: { type: "number", description: "Canvas X coordinate (default: 0)." },
+        y: { type: "number", description: "Canvas Y coordinate (default: 0)." },
+        w: { type: "number", description: "Card width (140-1600)." },
+        h: { type: "number", description: "Card height (80-1600)." },
+        groupId: GROUP_ID_SCHEMA,
+      },
+      required: ["kind"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      return call(
+        "POST",
+        "/vision/items",
+        pick(args, ["kind", "title", "body", "color", "epicId", "x", "y", "w", "h"]),
+        optGroupId(args),
+      );
+    },
+  },
+  {
+    name: "update_vision_item",
+    description: "Update a vision board item's text, color, epic link, or canvas geometry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: { type: "integer" },
+        title: { type: "string" },
+        body: { type: "string" },
+        color: { type: "string" },
+        epicId: { type: ["integer", "null"] },
+        x: { type: "number" },
+        y: { type: "number" },
+        w: { type: "number" },
+        h: { type: "number" },
+        zIndex: { type: "integer", minimum: 0 },
+        groupId: GROUP_ID_SCHEMA,
+      },
+      required: ["itemId"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const id = reqInt(args, "itemId");
+      return call(
+        "PATCH",
+        `/vision/items/${id}`,
+        pick(args, ["title", "body", "color", "epicId", "x", "y", "w", "h", "zIndex"]),
+        optGroupId(args),
+      );
+    },
+  },
+
+  // --- Focus Sessions (3) ---
+  {
+    name: "get_focus_current",
+    description: "Get the authenticated user's currently running focus session, or null if none is active.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async run(_args, { call }) {
+      return call("GET", "/focus/current");
+    },
+  },
+  {
+    name: "get_focus_stats",
+    description: "Get focus session statistics for a user over a date range (default: last 28 days, max 180 days).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "integer", description: "Optional user ID (defaults to the authenticated user)." },
+        from: { type: "string", description: "Optional start date YYYY-MM-DD." },
+        to: { type: "string", description: "Optional end date YYYY-MM-DD." },
+      },
+      additionalProperties: false,
+    },
+    async run(args, { user, call }) {
+      const uid = typeof args.userId === "number" && Number.isInteger(args.userId) && args.userId > 0 ? args.userId : user.id;
+      const q = qs({
+        userId: uid,
+        from: typeof args.from === "string" ? args.from : undefined,
+        to: typeof args.to === "string" ? args.to : undefined,
+      });
+      return call("GET", `/focus/stats${q}`);
+    },
+  },
+  {
+    name: "list_focus_range",
+    description: "List the authenticated user's daily focus totals and sessions in a date range (max 62 days).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        from: { type: "string", description: "Start date YYYY-MM-DD (default: today)." },
+        to: { type: "string", description: "End date YYYY-MM-DD (default: from)." },
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const q = qs({
+        from: typeof args.from === "string" ? args.from : undefined,
+        to: typeof args.to === "string" ? args.to : undefined,
+      });
+      return call("GET", `/focus/range${q}`);
+    },
+  },
+
   // --- Recurring Rules & Categories (4) ---
   {
     name: "list_recurring_rules",
@@ -737,11 +1133,12 @@ export const MCP_TOOLS: McpTool[] = [
       properties: {
         assigneeId: { type: "integer", description: "Optional assignee user ID (defaults to the authenticated user)." },
         allUsers: { type: "boolean", description: "Set true to include all users' rules (default: false)." },
+        groupId: GROUP_ID_SCHEMA,
       },
       additionalProperties: false,
     },
     async run(args, { user, call }) {
-      const rules = (await call("GET", "/recurring")) as RecurringRule[];
+      const rules = (await call("GET", "/recurring", undefined, optGroupId(args))) as RecurringRule[];
       const uid = targetUser(args, user.id, "assigneeId");
       return uid === null ? rules : rules.filter((r) => r.assigneeIds.includes(uid));
     },
@@ -764,11 +1161,13 @@ export const MCP_TOOLS: McpTool[] = [
         defaultSp: SP_SCHEMA,
         assigneeIds: { type: "array", items: { type: "integer" }, description: "Default: [current user]." },
         active: { type: "boolean", description: "Default: true." },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["title", "freq"],
       additionalProperties: false,
     },
     async run(args, { user, call }) {
+      const gid = optGroupId(args);
       const payload = pick(args, [
         "title",
         "description",
@@ -782,33 +1181,41 @@ export const MCP_TOOLS: McpTool[] = [
         "defaultSp",
         "assigneeIds",
         "active",
+        "groupId",
       ]);
       if (!payload.assigneeIds) payload.assigneeIds = [user.id];
-      return call("POST", "/recurring", payload);
+      return call("POST", "/recurring", payload, gid);
     },
   },
   {
     name: "list_categories",
-    description: "List all task categories.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    async run(_args, { call }) {
-      return call("GET", "/categories");
+    description: "List all task categories in a workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupId: GROUP_ID_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      return call("GET", "/categories", undefined, optGroupId(args));
     },
   },
   {
     name: "create_category",
-    description: "Create a new task category.",
+    description: "Create a new task category in a workspace.",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", description: "Category name (max 40 chars)." },
         color: { type: "string", description: "Hex color like #64748b." },
+        groupId: GROUP_ID_SCHEMA,
       },
       required: ["name"],
       additionalProperties: false,
     },
     async run(args, { call }) {
-      return call("POST", "/categories", pick(args, ["name", "color"]));
+      return call("POST", "/categories", pick(args, ["name", "color"]), optGroupId(args));
     },
   },
 ];

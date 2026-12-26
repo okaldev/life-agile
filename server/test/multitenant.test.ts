@@ -195,8 +195,8 @@ test("group data isolation across bootstrap, calendar items, and metrics", async
   assert.equal(privMetrics.data.sprints.length, 0);
 
   // Recurring rules: Kişisel hub includes Alice's shared rule and excludes Bob-only rules.
-  await call("POST", "/api/recurring", { title: "Alice Mesai", freq: "weekdays", assigneeIds: [1] }, s1, { "x-group-id": String(sharedId) });
-  await call("POST", "/api/recurring", { title: "Bob Mesai", freq: "weekdays", assigneeIds: [2] }, s2, { "x-group-id": String(sharedId) });
+  await call("POST", "/api/recurring", { title: "Alice Mesai", freq: "daily", assigneeIds: [1] }, s1, { "x-group-id": String(sharedId) });
+  await call("POST", "/api/recurring", { title: "Bob Mesai", freq: "daily", assigneeIds: [2] }, s2, { "x-group-id": String(sharedId) });
   const privBoot2 = await call("GET", "/api/bootstrap", undefined, s1, { "x-group-id": String(privId) });
   assert.deepEqual(
     privBoot2.data.recurringRules.map((r: any) => r.title),

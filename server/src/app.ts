@@ -9,7 +9,7 @@ import type { AppEnv } from "./auth/auth.ts";
 import { authRoutes, requireUser, SESSION_COOKIE, userFromSession } from "./auth/auth.ts";
 import type { Config } from "./config.ts";
 import type { DB } from "./db/db.ts";
-import { ensureUserGroups } from "./domain/groups.ts";
+import { ensureUserGroups, isGroupMember } from "./domain/groups.ts";
 import { setTimeZone } from "./domain/time.ts";
 import { setQuotaDb } from "./domain/quota.ts";
 import { oauthDiscoveryRoutes, oauthRoutes } from "./mcp/oauth.ts";
@@ -125,15 +125,28 @@ export function createApp(db: DB, cfg: Config, extra?: (api: Hono<AppEnv>) => vo
     if (!user) return c.json({ error: "unauthorized" }, 401);
     c.set("user", user);
     c.set("clientId", null);
-    c.set("groupId", ensureUserGroups(db, user.id));
+    const rawGroup = c.req.header("x-group-id") ?? c.req.query("groupId");
+    if (rawGroup != null && rawGroup !== "") {
+      const gid = Number(rawGroup);
+      if (!Number.isInteger(gid) || gid <= 0 || !isGroupMember(db, gid, user.id)) {
+        return c.json({ error: "forbidden group" }, 403);
+      }
+      c.set("groupId", gid);
+    } else {
+      c.set("groupId", ensureUserGroups(db, user.id));
+    }
     await next();
   });
   mountDomainRoutes(internalApi, db, cfg);
+  internalApi.route("/", groupRoutes(db, cfg));
+  internalApi.route("/", focusRoutes(db));
 
-  const makeMcpCall = (user: User): InternalCall => async (method, path, payload) => {
-    const init: RequestInit = { method };
+  const makeMcpCall = (user: User): InternalCall => async (method, path, payload, groupId) => {
+    const headers: Record<string, string> = {};
+    if (groupId !== undefined) headers["x-group-id"] = String(groupId);
+    const init: RequestInit = { method, headers };
     if (payload !== undefined) {
-      init.headers = { "content-type": "application/json" };
+      headers["content-type"] = "application/json";
       init.body = JSON.stringify(payload);
     }
     const req = new Request(`http://internal${path}`, init);

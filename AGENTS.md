@@ -27,4 +27,5 @@ Self-hosted agile board for a couple or a small group (Turkish UI). Public repo:
 - Pure logic goes to `server/src/domain/` with unit tests in `server/test/`.
 - Server TypeScript must stay "erasable" (Node type stripping): no `enum`, no `namespace`, no parameter properties. Import local files with the `.ts` extension.
 - Every mutation route broadcasts an SSE event (`server/src/realtime/hub.ts`) and writes an activity row when the change is user-visible.
+- **MCP parity:** When you add or change a user-facing HTTP route, entity field, or scoping rule (such as `groupId`), update `server/src/mcp/tools.ts`, `server/src/app.ts` (internal MCP router), `server/test/mcp.test.ts`, and `openwiki/mcp.md` in the same commit. Keep MCP in safe mode (no permanent deletes or sprint lifecycle transitions).
 - Time zone for all day logic: `APP_TIMEZONE` (default `Europe/Istanbul`), set at boot in `server/src/domain/time.ts`; the web app gets it from `/api/bootstrap`.
