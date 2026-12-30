@@ -7,7 +7,7 @@ import { nowIso, tx } from "../db/db.ts";
 import { insertItem, updateItem } from "../db/items.ts";
 import { getHabit, getHabitLog, listHabits, mapHabitLog } from "../db/repo.ts";
 import { cleanSpan } from "../domain/blocks.ts";
-import { canAccessRecord } from "../domain/authz.ts";
+import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { motivationMessages } from "../domain/habits.ts";
@@ -73,10 +73,10 @@ function logStatus(kind: string, x: unknown, prev: string = "done"): "planned" |
   return s;
 }
 
-/** Who did it: a known user id, default the current user. */
-function logUser(db: DB, c: C, x: unknown): number {
+/** Who did it: a known user id (and workspace member when `groupId != null`), default the current user. */
+function logUser(db: DB, c: C, x: unknown, groupId: number | null = null): number {
   const id = v.int(x ?? c.get("user").id, "userId", 1, 1e9, false)!;
-  if (!db.prepare("SELECT 1 FROM users WHERE id = ?").get(id)) throw new HttpError(400, "userId invalid");
+  if (!usersInGroup(db, [id], groupId)) throw new HttpError(400, "userId invalid");
   return id;
 }
 
@@ -99,14 +99,15 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const targetUnit = habitUnit(b.targetUnit);
     const targetCount = habitTargetCount(kind, targetUnit, b.targetCount);
     const me = c.get("user").id;
-    const memberIds: number[] = Array.isArray(b.memberIds) && b.memberIds.length > 0 ? b.memberIds.map((x: unknown) => logUser(db, c, x)) : [me];
-    const joined = today();
     let gid = c.get("groupId");
     if (b.groupId != null) {
       const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
       if (!isGroupMember(db, requested, me)) throw new HttpError(403, "forbidden group");
       gid = requested;
     }
+    const memberIds: number[] =
+      Array.isArray(b.memberIds) && b.memberIds.length > 0 ? b.memberIds.map((x: unknown) => logUser(db, c, x, gid)) : [me];
+    const joined = today();
     const id = tx(db, () => {
       const masterId = linkOrCreateMaster(db, kind === "good" ? "habit_good" : "habit_bad", name);
       const existing = db
@@ -156,7 +157,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const row = getHabitRow(db, id, c.get("user").id);
     const kind = habitKind(row.kind);
     const b = await body(c);
-    const userId = logUser(db, c, b.userId);
+    const userId = logUser(db, c, b.userId, row.group_id ?? null);
     const targetPeriod = habitPeriod(b.targetPeriod);
     const targetUnit = habitUnit(b.targetUnit);
     const targetCount = habitTargetCount(kind, targetUnit, b.targetCount);
@@ -231,7 +232,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const { endDate, startTime, endTime } = times(date, b);
     const note = v.str(b.note ?? "", "note", 2000);
     const quantity = b.quantity === undefined ? 1 : v.int(b.quantity, "quantity", 1, 999, false)!;
-    const userId = logUser(db, c, b.userId);
+    const userId = logUser(db, c, b.userId, habit.group_id ?? null);
     const status = logStatus(habit.kind, b.status);
     // Timed habit logs (good and bad) auto-assign SP from duration unless the request sets SP.
     const sp = "sp" in b ? v.points(b.sp, "sp") : spFromDuration(startTime, endTime, date, endDate);
@@ -260,11 +261,16 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const callerId = c.get("user").id;
     const prev = getHabitLog(db, id);
     if (!prev || !canAccessRecord(db, callerId, "habitLog", id)) throw new HttpError(404, "not found");
+    const prevHabit = db.prepare("SELECT group_id FROM bad_habits WHERE id = ?").get(prev.habitId) as
+      | { group_id: number | null }
+      | undefined;
+    if (!prevHabit) throw new HttpError(404, "not found");
     const b = await body(c);
     let habitId = prev.habitId;
     if ("habitId" in b) {
       habitId = v.int(b.habitId, "habitId", 1, 1e9, false)!;
-      if (!canAccessRecord(db, callerId, "habit", habitId)) throw new HttpError(404, "not found");
+      if (!canAccessRecord(db, callerId, "habit", habitId) || !sameGroup(db, "bad_habits", habitId, prevHabit.group_id))
+        throw new HttpError(404, "not found");
     }
     const habitRow = db.prepare("SELECT * FROM bad_habits WHERE id = ?").get(habitId) as Row | undefined;
     if (!habitRow) throw new HttpError(404, "not found");
@@ -278,7 +284,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const { endDate, startTime, endTime } = times(date, b, prev);
     const note = "note" in b ? v.str(b.note ?? "", "note", 2000) : prev.note;
     const quantity = "quantity" in b ? v.int(b.quantity, "quantity", 1, 999, false)! : prev.quantity;
-    const userId = "userId" in b ? logUser(db, c, b.userId) : prev.userId;
+    const userId = "userId" in b ? logUser(db, c, b.userId, habitRow.group_id ?? null) : prev.userId;
     let nextSp: number | null | undefined = "sp" in b ? v.points(b.sp, "sp") : undefined;
     if (nextSp === undefined && (startTime !== prev.startTime || endTime !== prev.endTime || endDate !== prev.endDate)) {
       const prevAuto = spFromDuration(prev.startTime, prev.endTime, prev.date, prev.endDate);

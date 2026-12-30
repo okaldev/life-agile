@@ -26,6 +26,59 @@ export type RecordKind =
 
 type GroupRow = { group_id: number | null };
 
+export type GroupScopedTable = "tasks" | "sprints" | "categories" | "epics" | "bad_habits";
+
+const GROUP_TABLE_SQL: Record<GroupScopedTable, string> = {
+  tasks: "SELECT group_id FROM tasks WHERE id = ?",
+  sprints: "SELECT group_id FROM sprints WHERE id = ?",
+  categories: "SELECT group_id FROM categories WHERE id = ?",
+  epics: "SELECT group_id FROM epics WHERE id = ?",
+  bad_habits: "SELECT group_id FROM bad_habits WHERE id = ?",
+};
+
+/** Returns true when `(table, id)` exists and its `group_id` matches `groupId` (legacy `NULL` rows match any workspace). */
+export function sameGroup(
+  db: DB,
+  table: GroupScopedTable,
+  id: number,
+  groupId: number | null | undefined,
+): boolean {
+  const r = db.prepare(GROUP_TABLE_SQL[table]).get(id) as GroupRow | undefined;
+  if (!r) return false;
+  // Legacy rows without a workspace (group_id IS NULL) stay compatible with any workspace.
+  if (r.group_id == null || groupId == null) return true;
+  return r.group_id === groupId;
+}
+
+/**
+ * Returns true when every user in `ids` exists and (when `groupId != null`) is a member of `groupId`.
+ * For a personal workspace (single member), any existing user is allowed, as before.
+ */
+export function usersInGroup(db: DB, ids: number[], groupId: number | null | undefined): boolean {
+  if (ids.length === 0) return true;
+  const unique = [...new Set(ids)];
+  const ph = unique.map(() => "?").join(",");
+  if (groupId == null) {
+    const row = db.prepare(`SELECT count(*) AS n FROM users WHERE id IN (${ph})`).get(...unique) as { n: number };
+    return row.n === unique.length;
+  }
+  // A Personal workspace has one member, but the app lets its owner assign other people there
+  // (for example the partner). Only check that those users exist.
+  const personal = db.prepare("SELECT is_personal FROM groups WHERE id = ?").get(groupId) as { is_personal: number } | undefined;
+  if (personal?.is_personal === 1) {
+    const row = db.prepare(`SELECT count(*) AS n FROM users WHERE id IN (${ph})`).get(...unique) as { n: number };
+    return row.n === unique.length;
+  }
+  const row = db
+    .prepare(
+      `SELECT count(DISTINCT gm.user_id) AS n
+       FROM group_members gm JOIN users u ON u.id = gm.user_id
+       WHERE gm.group_id = ? AND gm.user_id IN (${ph})`,
+    )
+    .get(groupId, ...unique) as { n: number };
+  return row.n === unique.length;
+}
+
 function isMemberOrLegacy(db: DB, userId: number, groupId: number | null | undefined): boolean {
   if (groupId == null) return true;
   return isGroupMember(db, groupId, userId);

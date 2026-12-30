@@ -19,7 +19,7 @@ import {
   mapAvailability,
 } from "../db/repo.ts";
 import { listOrdinaryPresets } from "../domain/events.ts";
-import { canAccessRecord } from "../domain/authz.ts";
+import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, listUserGroups, resolveTargetSync, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster, searchMasters, type MasterKind } from "../domain/masters.ts";
 import { generateOccurrences, syncFutureOccurrences } from "../domain/recurrence.ts";
@@ -342,19 +342,23 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const userId = c.get("user").id;
     if (!("title" in b) || !("freq" in b)) throw new HttpError(400, "title and freq required");
     const cols = ruleCols(b);
-    if (cols.category_id != null && !canAccessRecord(db, userId, "category", cols.category_id as number))
-      throw new HttpError(400, "categoryId invalid");
     let gid = c.get("groupId");
     if (b.groupId != null) {
       const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
       if (!isGroupMember(db, requested, userId)) throw new HttpError(403, "forbidden group");
       gid = requested;
     }
+    if (
+      cols.category_id != null &&
+      (!canAccessRecord(db, userId, "category", cols.category_id as number) || !sameGroup(db, "categories", cols.category_id as number, gid))
+    )
+      throw new HttpError(400, "categoryId invalid");
     cols.created_by = userId;
     cols.group_id = gid;
     cols.master_id = linkOrCreateMaster(db, "recurring", String(cols.title));
     const assignees = v.ids(b.assigneeIds ?? [userId], "assigneeIds");
     if (!assignees.length) throw new HttpError(400, "assigneeIds required");
+    if (!usersInGroup(db, assignees, gid)) throw new HttpError(400, "assigneeIds invalid");
     const id = tx(db, () => {
       const keys = Object.keys(cols);
       const res = db
@@ -371,11 +375,22 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   app.patch("/recurring/:id", async (c) => {
     const id = idParam(c);
     const userId = c.get("user").id;
-    if (!canAccessRecord(db, userId, "recurringRule", id) || !getRule(db, id)) throw new HttpError(404, "not found");
+    const prev = getRule(db, id);
+    if (!prev || !canAccessRecord(db, userId, "recurringRule", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const cols = ruleCols(b);
-    if (cols.category_id != null && !canAccessRecord(db, userId, "category", cols.category_id as number))
+    if (
+      cols.category_id != null &&
+      (!canAccessRecord(db, userId, "category", cols.category_id as number) ||
+        !sameGroup(db, "categories", cols.category_id as number, prev.groupId ?? null))
+    )
       throw new HttpError(400, "categoryId invalid");
+    let assignees: number[] | null = null;
+    if ("assigneeIds" in b) {
+      assignees = v.ids(b.assigneeIds, "assigneeIds");
+      if (!assignees.length) throw new HttpError(400, "assigneeIds required");
+      if (!usersInGroup(db, assignees, prev.groupId ?? null)) throw new HttpError(400, "assigneeIds invalid");
+    }
     if (cols.title) cols.master_id = linkOrCreateMaster(db, "recurring", String(cols.title));
     tx(db, () => {
       const keys = Object.keys(cols);
@@ -384,9 +399,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
           ...(Object.values(cols) as any[]),
           id,
         );
-      if ("assigneeIds" in b) {
-        const assignees = v.ids(b.assigneeIds, "assigneeIds");
-        if (!assignees.length) throw new HttpError(400, "assigneeIds required");
+      if (assignees) {
         db.prepare("DELETE FROM recurring_rule_assignees WHERE rule_id = ?").run(id);
         for (const u of assignees) db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(id, u);
       }

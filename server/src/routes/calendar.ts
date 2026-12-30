@@ -22,7 +22,7 @@ import {
   syncFutureEvents,
   updateEvent,
 } from "../domain/events.ts";
-import { canAccessRecord } from "../domain/authz.ts";
+import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedHabitLogClause, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { generateOccurrences, ruleHitsDate } from "../domain/recurrence.ts";
@@ -32,10 +32,9 @@ import { body, emit, HttpError, idParam, logActivity, shortTitle, spanEnd, v, ty
 const KINDS: EventKind[] = ["meet", "guest", "out", "busy", "other"];
 const FREQS: RecurringFreq[] = ["daily", "weekdays", "weekly"];
 
-function attendees(db: DB, x: unknown): number[] {
+function attendees(db: DB, x: unknown, groupId: number | null): number[] {
   const list = v.ids(x, "attendeeIds");
-  const known = new Set(listUsers(db).map((u) => u.id));
-  if (list.length === 0 || list.some((i) => !known.has(i))) throw new HttpError(400, "attendeeIds invalid");
+  if (list.length === 0 || !usersInGroup(db, list, groupId)) throw new HttpError(400, "attendeeIds invalid");
   return list;
 }
 
@@ -149,7 +148,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
       endDate: spanEnd(date, b.endDate),
       startTime: v.time(b.startTime, "startTime"),
       endTime: v.time(b.endTime, "endTime"),
-      attendeeIds: attendees(db, b.attendeeIds ?? [c.get("user").id]),
+      attendeeIds: attendees(db, b.attendeeIds ?? [c.get("user").id], eventGroupId),
       sp: ordinary ? null : v.points(b.sp, "sp"),
       ordinary,
       groupId: eventGroupId,
@@ -200,7 +199,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
       if (!["planned", "done", "missed"].includes(b.status)) throw new HttpError(400, "bad status");
       patch.status = b.status;
     }
-    if ("attendeeIds" in b) patch.attendeeIds = attendees(db, b.attendeeIds);
+    if ("attendeeIds" in b) patch.attendeeIds = attendees(db, b.attendeeIds, existing.groupId ?? null);
     if ("ordinary" in b) patch.ordinary = !!b.ordinary;
     if ("sp" in b) patch.sp = v.points(b.sp, "sp");
     const ev = updateEvent(db, id, patch);
@@ -240,7 +239,8 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
   app.patch("/event-rules/:id", async (c) => {
     const id = idParam(c);
     if (!canAccessRecord(db, c.get("user").id, "eventRule", id)) throw new HttpError(404, "not found");
-    if (!getEventRule(db, id)) throw new HttpError(404, "not found");
+    const rule = getEventRule(db, id);
+    if (!rule) throw new HttpError(404, "not found");
     const b = await body(c);
     const cols: Record<string, unknown> = {};
     if ("title" in b) {
@@ -261,14 +261,14 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     if ("endTime" in b) cols.end_time = v.time(b.endTime, "endTime");
     if ("active" in b) cols.active = b.active ? 1 : 0;
     if ("sp" in b) cols.sp = v.points(b.sp, "sp");
+    const nextAttendees = "attendeeIds" in b ? attendees(db, b.attendeeIds, rule.groupId ?? null) : null;
     tx(db, () => {
       const keys = Object.keys(cols);
       if (keys.length)
         db.prepare(`UPDATE event_rules SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).run(...(Object.values(cols) as any[]), id);
-      if ("attendeeIds" in b) {
-        const list = attendees(db, b.attendeeIds);
+      if (nextAttendees) {
         db.prepare("DELETE FROM event_rule_attendees WHERE rule_id = ?").run(id);
-        for (const u of list) db.prepare("INSERT INTO event_rule_attendees (rule_id, user_id) VALUES (?, ?)").run(id, u);
+        for (const u of nextAttendees) db.prepare("INSERT INTO event_rule_attendees (rule_id, user_id) VALUES (?, ?)").run(id, u);
       }
     });
     applyRule(c, id);
@@ -354,18 +354,23 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     const title = "title" in b ? v.str(b.title, "title", 200) : task.title;
     if (!title) throw new HttpError(400, "title required");
     const description = "description" in b ? v.str(b.description ?? "", "description", 5000) : task.description;
+    const gid = task.groupId ?? c.get("groupId");
     const categoryId = "categoryId" in b ? v.int(b.categoryId, "categoryId", 1, 1e9) : task.categoryId;
-    if ("categoryId" in b && categoryId != null && !canAccessRecord(db, userId, "category", categoryId))
+    if (
+      "categoryId" in b &&
+      categoryId != null &&
+      (!canAccessRecord(db, userId, "category", categoryId) || !sameGroup(db, "categories", categoryId, gid))
+    )
       throw new HttpError(400, "categoryId invalid");
     const active = "active" in b ? (b.active ? 1 : 0) : 1;
     const startTime = timesPerWeek ? null : "startTime" in b ? v.time(b.startTime, "startTime") : task.startTime;
     const endTime = startTime ? ("endTime" in b ? v.time(b.endTime, "endTime") : task.endTime) : null;
     const assignees = "assigneeIds" in b ? v.ids(b.assigneeIds, "assigneeIds") : task.assigneeIds;
     if (!assignees.length) throw new HttpError(400, "assigneeIds required");
+    if (!usersInGroup(db, assignees, gid)) throw new HttpError(400, "assigneeIds invalid");
     const defaultSp = "defaultSp" in b ? v.points(b.defaultSp, "defaultSp") : task.sp;
     const ruleLike = { freq, weekdaysMask: mask, dayOfMonth };
 
-    const gid = c.get("groupId");
     const masterId = linkOrCreateMaster(db, "recurring", title);
     const { ruleId, linked } = tx(db, () => {
       const res = db

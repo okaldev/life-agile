@@ -114,9 +114,9 @@ export function doneSpByUser(db: DB, sprintId: number): Map<number, number> {
   const rows = db
     .prepare(
       `SELECT a.user_id, sum(t.points) AS sp FROM tasks t JOIN task_assignees a ON a.task_id = t.id
-       WHERE t.sprint_id = ? AND t.status = 'done' GROUP BY a.user_id`,
+       WHERE t.sprint_id = ? AND (t.group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR t.group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND t.status = 'done' GROUP BY a.user_id`,
     )
-    .all(sprintId) as { user_id: number; sp: number | null }[];
+    .all(sprintId, sprintId, sprintId) as { user_id: number; sp: number | null }[];
   const done = new Map(rows.map((r) => [r.user_id, r.sp ?? 0]));
   const s = db.prepare("SELECT start_date, end_date, group_id FROM sprints WHERE id = ?").get(sprintId) as { start_date: string; end_date: string; group_id: number | null };
   for (const r of itemSpByUser(db, s.start_date, s.end_date, s.group_id ?? undefined)) done.set(r.user_id, (done.get(r.user_id) ?? 0) + r.done);
@@ -320,9 +320,9 @@ export function sprintStats(db: DB, sprint: Sprint, userId?: number | null): Spr
   const tasks = db
     .prepare(
       `SELECT id, points AS sp, status, carried_from_sprint_id, recurring_rule_id, unplanned_at FROM tasks
-       WHERE sprint_id = ? AND cancelled_at IS NULL${assignedTo("tasks.id", userId)}`,
+       WHERE sprint_id = ? AND (group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND cancelled_at IS NULL${assignedTo("tasks.id", userId)}`,
     )
-    .all(sprint.id) as {
+    .all(sprint.id, sprint.id, sprint.id) as {
     id: number;
     sp: number | null;
     status: string;
@@ -336,9 +336,9 @@ export function sprintStats(db: DB, sprint: Sprint, userId?: number | null): Spr
          sum(coalesce(t.points, 0)) AS planned,
          sum(CASE WHEN t.status = 'done' THEN coalesce(t.points, 0) ELSE 0 END) AS done
        FROM tasks t JOIN task_assignees a ON a.task_id = t.id
-       WHERE t.sprint_id = ? AND t.cancelled_at IS NULL GROUP BY a.user_id`,
+       WHERE t.sprint_id = ? AND (t.group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR t.group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND t.cancelled_at IS NULL GROUP BY a.user_id`,
     )
-    .all(sprint.id) as { user_id: number; planned: number; done: number }[];
+    .all(sprint.id, sprint.id, sprint.id) as { user_id: number; planned: number; done: number }[];
   const gid = sprintGroupId(db, sprint.id);
   const perMap = new Map(per.map((p) => [p.user_id, p]));
   const items = itemSpByUser(db, sprint.startDate, sprint.endDate, gid);

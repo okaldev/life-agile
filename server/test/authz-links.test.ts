@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createApp } from "../src/app.ts";
+import { createSession, seedUsers } from "../src/auth/auth.ts";
+import { loadConfig } from "../src/config.ts";
+import { openDb } from "../src/db/db.ts";
+
+// Alice is in shared workspaces A and B. Bob is only in A. Carol is only in B.
+function setup() {
+  const db = openDb(":memory:");
+  const cfg = loadConfig({
+    DEV_LOGIN: "1",
+    PUBLIC_URL: "https://agile.test",
+    ALLOWED_EMAILS: "alice@test.local:Alice,bob@test.local:Bob,carol@test.local:Carol",
+  });
+  seedUsers(db, cfg);
+  const app = createApp(db, cfg);
+  const users = db.prepare("SELECT id FROM users ORDER BY id").all() as { id: number }[];
+  const sessions = new Map<number, string>();
+  for (const u of users) sessions.set(u.id, createSession(db, u.id).id);
+
+  const call = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    session = sessions.get(1)!,
+    groupId?: number,
+  ) => {
+    const res = await app.request(path, {
+      method,
+      headers: {
+        cookie: `la_session=${session}`,
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        ...(groupId ? { "x-group-id": String(groupId) } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let data: any = null;
+    try {
+      data = JSON.parse(text);
+    } catch {}
+    return { status: res.status, data, text };
+  };
+
+  const mcpCall = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    const res = await app.request("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as { result: { content: { text: string }[]; isError: boolean } };
+    return { isError: json.result.isError, text: json.result.content[0].text };
+  };
+
+  return { db, s1: sessions.get(1)!, s2: sessions.get(2)!, s3: sessions.get(3)!, call, mcpCall };
+}
+
+type Ctx = ReturnType<typeof setup>;
+
+async function join(ctx: Ctx, groupId: number, session: string) {
+  const inv = await ctx.call("POST", `/api/groups/${groupId}/invites`, {}, ctx.s1);
+  assert.equal(inv.status, 201);
+  const joined = await ctx.call("POST", "/api/groups/join", { token: inv.data.token }, session);
+  assert.ok(joined.status === 200 || joined.status === 201, `join failed: ${joined.status}`);
+}
+
+async function activeSprint(ctx: Ctx, groupId: number): Promise<number> {
+  assert.equal((await ctx.call("POST", "/api/planning/start", {}, ctx.s1, groupId)).status, 200);
+  const fin = await ctx.call("POST", "/api/planning/finish", {}, ctx.s1, groupId);
+  assert.equal(fin.status, 200);
+  return fin.data.id;
+}
+
+async function scenario() {
+  const ctx = setup();
+  const A = (await ctx.call("POST", "/api/groups", { name: "A" }, ctx.s1)).data.group.id as number;
+  const B = (await ctx.call("POST", "/api/groups", { name: "B" }, ctx.s1)).data.group.id as number;
+  await join(ctx, A, ctx.s2);
+  await join(ctx, B, ctx.s3);
+  const sprintA = await activeSprint(ctx, A);
+  const sprintB = await activeSprint(ctx, B);
+  const epicA = (await ctx.call("POST", "/api/epics", { title: "Epic A" }, ctx.s1, A)).data.id as number;
+  const epicB = (await ctx.call("POST", "/api/epics", { title: "Epic B" }, ctx.s1, B)).data.id as number;
+  const catA = (await ctx.call("POST", "/api/categories", { name: "CatA", color: "#123456" }, ctx.s1, A)).data.find(
+    (c: any) => c.name === "CatA",
+  ).id as number;
+  const taskA = (await ctx.call("POST", "/api/tasks", { title: "A SECRET", sprintId: sprintA }, ctx.s1, A)).data;
+  assert.equal(taskA.groupId, A);
+  const taskB = (await ctx.call("POST", "/api/tasks", { title: "B task" }, ctx.s1, B)).data;
+  assert.equal(taskB.groupId, B);
+  return { ...ctx, A, B, sprintA, sprintB, epicA, epicB, catA, taskA, taskB };
+}
+
+const row = (db: any, sql: string, ...p: unknown[]) => db.prepare(sql).get(...p) as any;
+
+test("cross-group links by a member of both workspaces are rejected (task sprint/category/epic)", async () => {
+  const s = await scenario();
+  const { call, db, s1, taskA, taskB } = s;
+
+  // PATCH an A task with B refs.
+  assert.equal((await call("PATCH", `/api/tasks/${taskA.id}`, { sprintId: s.sprintB }, s1, s.A)).status, 400);
+  assert.equal((await call("PATCH", `/api/tasks/${taskA.id}`, { epicId: s.epicB }, s1, s.A)).status, 400);
+  assert.equal((await call("PATCH", `/api/tasks/${taskA.id}`, { categoryId: s.catA }, s1, s.B)).status, 200);
+  assert.equal((await call("PATCH", `/api/tasks/${taskB.id}`, { categoryId: s.catA }, s1, s.B)).status, 400);
+  assert.equal((await call("PATCH", `/api/tasks/${taskB.id}`, { epicId: s.epicA }, s1, s.B)).status, 400);
+  assert.equal((await call("PATCH", `/api/tasks/${taskB.id}`, { sprintId: s.sprintA }, s1, s.B)).status, 400);
+  // Move to A with a B sprint.
+  assert.equal((await call("PATCH", `/api/tasks/${taskB.id}`, { groupId: s.A, sprintId: s.sprintB }, s1, s.B)).status, 400);
+  const b = row(db, "SELECT group_id, sprint_id, epic_id, category_id FROM tasks WHERE id = ?", taskB.id);
+  assert.deepEqual({ ...b }, { group_id: s.B, sprint_id: null, epic_id: null, category_id: null });
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", taskA.id).sprint_id, s.sprintA);
+
+  // POST a B task with A refs.
+  assert.equal((await call("POST", "/api/tasks", { title: "x", sprintId: s.sprintA }, s1, s.B)).status, 400);
+  assert.equal((await call("POST", "/api/tasks", { title: "x", epicId: s.epicA }, s1, s.B)).status, 400);
+  assert.equal((await call("POST", "/api/tasks", { title: "x", categoryId: s.catA }, s1, s.B)).status, 400);
+  // Create into B from active A with A's sprint: the existing remap drops the foreign sprint.
+  const remapped = await call("POST", "/api/tasks", { title: "remap", groupId: s.B, sprintId: s.sprintA }, s1, s.A);
+  assert.equal(remapped.status, 201);
+  assert.equal(remapped.data.groupId, s.B);
+  assert.notEqual(remapped.data.sprintId, s.sprintA);
+
+  // Same-group links still work.
+  assert.equal((await call("PATCH", `/api/tasks/${taskB.id}`, { sprintId: s.sprintB, epicId: s.epicB }, s1, s.B)).status, 200);
+  assert.equal((await call("POST", "/api/tasks", { title: "ok", sprintId: s.sprintA, epicId: s.epicA, categoryId: s.catA }, s1, s.A)).status, 201);
+
+  // MCP update_task is rejected the same way.
+  const token = (await call("POST", "/api/me/tokens", { name: "a" }, s1)).data.token as string;
+  const mcp = await s.mcpCall(token, "update_task", { taskId: taskA.id, sprintId: s.sprintB });
+  assert.ok(mcp.isError || /invalid/.test(mcp.text), mcp.text);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", taskA.id).sprint_id, s.sprintA);
+});
+
+test("moving a task to another workspace drops an epic from the old workspace; create into another workspace still works", async () => {
+  const s = await scenario();
+  assert.equal((await s.call("PATCH", `/api/tasks/${s.taskA.id}`, { epicId: s.epicA }, s.s1, s.A)).status, 200);
+  const moved = await s.call("PATCH", `/api/tasks/${s.taskA.id}`, { groupId: s.B }, s.s1, s.A);
+  assert.equal(moved.status, 200);
+  const r = row(s.db, "SELECT group_id, epic_id, sprint_id FROM tasks WHERE id = ?", s.taskA.id);
+  assert.equal(r.group_id, s.B);
+  assert.equal(r.epic_id, null);
+
+  // New-task dialog: active workspace A, target B, with A's category and epic.
+  const created = await s.call("POST", "/api/tasks", { title: "to B", groupId: s.B, categoryId: s.catA, epicId: s.epicA }, s.s1, s.A);
+  assert.equal(created.status, 201);
+  assert.equal(created.data.groupId, s.B);
+  assert.notEqual(created.data.categoryId, s.catA);
+  assert.equal(created.data.epicId, null);
+});
+
+test("B-only user does not see an A task title in B sprint lists and report, even with old bad data", async () => {
+  const s = await scenario();
+  // Bob still sees the A task in the A sprint.
+  const bob = await s.call("GET", `/api/sprints/${s.sprintA}/tasks`, undefined, s.s2, s.A);
+  assert.ok(bob.text.includes("A SECRET"));
+  // Simulate a cross-group link written before the fix.
+  s.db.prepare("UPDATE tasks SET sprint_id = ? WHERE id = ?").run(s.sprintB, s.taskA.id);
+  for (const path of [`/api/sprints/${s.sprintB}/tasks`, `/api/tasks?sprintId=${s.sprintB}`, `/api/sprints/${s.sprintB}/report`]) {
+    const carol = await s.call("GET", path, undefined, s.s3, s.B);
+    assert.equal(carol.status, 200, path);
+    assert.ok(!carol.text.includes("A SECRET"), `${path} leaks A title to Carol`);
+    const alice = await s.call("GET", path, undefined, s.s1, s.B);
+    assert.ok(!alice.text.includes("A SECRET"), `${path} lists A task in B sprint`);
+  }
+  const carolToken = (await s.call("POST", "/api/me/tokens", { name: "c" }, s.s3)).data.token as string;
+  const list = await s.mcpCall(carolToken, "list_tasks", { sprintId: s.sprintB });
+  assert.ok(!list.text.includes("A SECRET"), list.text);
+  const report = await s.mcpCall(carolToken, "get_sprint_report", { sprintId: s.sprintB });
+  assert.ok(!report.text.includes("A SECRET"), report.text);
+});
+
+test("vision epic cards, retro links, habit log moves and recurring categories stay in one workspace", async () => {
+  const s = await scenario();
+  const { call, s1 } = s;
+  assert.equal((await call("POST", "/api/vision/items", { kind: "epic", epicId: s.epicA }, s1, s.B)).status, 400);
+  const card = await call("POST", "/api/vision/items", { kind: "epic", epicId: s.epicB }, s1, s.B);
+  assert.equal(card.status, 201);
+  assert.equal((await call("PATCH", `/api/vision/items/${card.data.id}`, { epicId: s.epicA }, s1, s.B)).status, 400);
+
+  const retro = await call("POST", `/api/retro/${s.sprintB}`, { kind: "good", text: "iyi" }, s1, s.B);
+  assert.equal(retro.status, 201);
+  assert.equal((await call("PATCH", `/api/retro/items/${retro.data.id}`, { taskId: s.taskA.id }, s1, s.B)).status, 400);
+  assert.equal((await call("PATCH", `/api/retro/items/${retro.data.id}`, { taskId: s.taskB.id }, s1, s.B)).status, 200);
+
+  const habitA = (await call("POST", "/api/habits", { name: "Habit A", kind: "bad" }, s1, s.A)).data;
+  const habitB = (await call("POST", "/api/habits", { name: "Habit B", kind: "bad" }, s1, s.B)).data;
+  const log = await call("POST", "/api/habit-logs", { habitId: habitA.id, date: "2026-12-01" }, s1, s.A);
+  assert.equal(log.status, 201);
+  assert.equal((await call("PATCH", `/api/habit-logs/${log.data.id}`, { habitId: habitB.id }, s1, s.A)).status, 404);
+  assert.equal(row(s.db, "SELECT habit_id FROM habit_logs WHERE id = ?", log.data.id).habit_id, habitA.id);
+
+  assert.equal((await call("POST", "/api/recurring", { title: "R", freq: "daily", categoryId: s.catA }, s1, s.B)).status, 400);
+  assert.equal(
+    (await call("POST", `/api/tasks/${s.taskB.id}/to-recurring`, { freq: "daily", categoryId: s.catA }, s1, s.B)).status,
+    400,
+  );
+});
+
+test("assignees, attendees and habit members must belong to the record's shared workspace", async () => {
+  const s = await scenario();
+  const { call, s1 } = s;
+  const carol = 3;
+  const bob = 2;
+  // Carol is not in A.
+  assert.equal((await call("POST", "/api/tasks", { title: "x", assigneeIds: [carol] }, s1, s.A)).status, 400);
+  assert.equal((await call("PATCH", `/api/tasks/${s.taskA.id}`, { assigneeIds: [1, carol] }, s1, s.A)).status, 400);
+  assert.equal((await call("POST", "/api/tasks", { title: "x", assigneeIds: [bob] }, s1, s.A)).status, 201);
+  // Moving B task to A keeps going, but explicit assignees must be in the target.
+  assert.equal((await call("PATCH", `/api/tasks/${s.taskB.id}`, { groupId: s.A, assigneeIds: [carol] }, s1, s.B)).status, 400);
+
+  assert.equal(
+    (await call("POST", "/api/calendar-events", { title: "e", date: "2026-12-01", attendeeIds: [carol] }, s1, s.A)).status,
+    400,
+  );
+  const ev = await call("POST", "/api/calendar-events", { title: "e", date: "2026-12-01", attendeeIds: [bob] }, s1, s.A);
+  assert.equal(ev.status, 201);
+  assert.equal((await call("PATCH", `/api/calendar-events/${ev.data[0].id}`, { attendeeIds: [carol] }, s1, s.A)).status, 400);
+  const series = await call(
+    "POST",
+    "/api/calendar-events",
+    { title: "s", date: "2026-12-01", attendeeIds: [bob], repeat: { freq: "daily" } },
+    s1,
+    s.A,
+  );
+  assert.equal(series.status, 201);
+  const ruleId = row(s.db, "SELECT rule_id FROM calendar_events WHERE id = ?", series.data[0].id).rule_id;
+  assert.equal((await call("PATCH", `/api/event-rules/${ruleId}`, { attendeeIds: [carol] }, s1, s.A)).status, 400);
+
+  assert.equal((await call("POST", "/api/recurring", { title: "R", freq: "daily", assigneeIds: [carol] }, s1, s.A)).status, 400);
+  const rec = await call("POST", "/api/recurring", { title: "R", freq: "daily", assigneeIds: [bob] }, s1, s.A);
+  assert.equal(rec.status, 201);
+  assert.equal((await call("PATCH", `/api/recurring/${rec.data.id}`, { assigneeIds: [carol] }, s1, s.A)).status, 400);
+  assert.equal(
+    (await call("POST", `/api/tasks/${s.taskA.id}/to-recurring`, { freq: "daily", assigneeIds: [carol] }, s1, s.A)).status,
+    400,
+  );
+
+  assert.equal((await call("POST", "/api/habits", { name: "H", memberIds: [carol] }, s1, s.A)).status, 400);
+  const habit = (await call("POST", "/api/habits", { name: "H", memberIds: [bob] }, s1, s.A)).data;
+  assert.equal((await call("PUT", `/api/habits/${habit.id}/member`, { userId: carol }, s1, s.A)).status, 400);
+  assert.equal((await call("POST", "/api/habit-logs", { habitId: habit.id, date: "2026-12-01", userId: carol }, s1, s.A)).status, 400);
+  const log = await call("POST", "/api/habit-logs", { habitId: habit.id, date: "2026-12-01", userId: bob }, s1, s.A);
+  assert.equal(log.status, 201);
+  assert.equal((await call("PATCH", `/api/habit-logs/${log.data.id}`, { userId: carol }, s1, s.A)).status, 400);
+});
+
+test("to-recurring writes the rule into the task's workspace, not the caller's active workspace", async () => {
+  const s = await scenario();
+  const r = await s.call("POST", `/api/tasks/${s.taskB.id}/to-recurring`, { freq: "daily" }, s.s1, s.A);
+  assert.equal(r.status, 201);
+  assert.equal(row(s.db, "SELECT group_id FROM recurring_rules WHERE id = ?", r.data.rule.id).group_id, s.B);
+});
+
+test("vision image of a foreign workspace returns 404 like a missing image", async () => {
+  const s = await scenario();
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const img = await s.call("POST", "/api/vision/images", { dataUrl: png }, s.s1, s.A);
+  assert.equal(img.status, 201);
+  assert.equal((await s.call("GET", img.data.url, undefined, s.s3, s.B)).status, 404);
+  assert.equal((await s.call("GET", "/api/vision/images/99999", undefined, s.s3, s.B)).status, 404);
+  assert.equal((await s.call("GET", img.data.url, undefined, s.s2, s.A)).status, 200);
+});

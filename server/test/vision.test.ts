@@ -102,7 +102,7 @@ test("vision board: image validation and cross-tenant isolation", async () => {
   const note = await call("POST", "/api/vision/items", { kind: "note", title: "Alice özel" }, s1);
   assert.equal(note.status, 201);
 
-  assert.equal((await call("GET", img.data.url, undefined, s2)).status, 403);
+  assert.equal((await call("GET", img.data.url, undefined, s2)).status, 404);
   assert.equal((await call("PATCH", `/api/vision/items/${note.data.id}`, { title: "hack" }, s2)).status, 404);
   const bobList = await call("GET", "/api/vision", undefined, s2);
   assert.equal(bobList.data.length, 0);

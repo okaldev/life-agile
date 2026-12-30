@@ -6,7 +6,7 @@ import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { getTask, getTaskDetail, listTasks, mapChecklist, mapComment, setAssignees } from "../db/repo.ts";
 import { addBlock, deleteBlock, followTaskStatus, getBlock, setBlockStatus, updateBlockTime } from "../domain/blocks.ts";
-import { canAccessRecord } from "../domain/authz.ts";
+import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
 import { diffTask, listHistory, recordHistory } from "../domain/history.ts";
 import { settleDoneTask } from "../domain/sprint.ts";
@@ -18,23 +18,33 @@ export const DEFAULT_PRIORITY = 1;
 
 const STATUS_TR: Record<string, string> = { todo: "Yapılacak", in_progress: "Devam ediyor", done: "Tamamlandı" };
 
-function validUsers(db: DB, ids: number[]): number[] {
-  const known = new Set((db.prepare("SELECT id FROM users").all() as { id: number }[]).map((r) => r.id));
-  if (ids.length === 0 || ids.some((i) => !known.has(i))) throw new HttpError(400, "assigneeIds invalid");
+function validUsers(db: DB, ids: number[], groupId: number | null): number[] {
+  if (ids.length === 0 || !usersInGroup(db, ids, groupId)) throw new HttpError(400, "assigneeIds invalid");
   return ids;
 }
 
-/** Validates referenced epicId, categoryId, and sprintId are existing and accessible to the caller. */
-function checkTaskRefs(db: DB, userId: number, cols: Record<string, unknown>): void {
-  if (cols.epic_id != null && !canAccessRecord(db, userId, "epic", cols.epic_id as number))
+/** Validates referenced epicId, categoryId, and sprintId are accessible to the caller and belong to `groupId`. */
+function checkTaskRefs(db: DB, userId: number, groupId: number | null, cols: Record<string, unknown>): void {
+  if (
+    cols.epic_id != null &&
+    (!canAccessRecord(db, userId, "epic", cols.epic_id as number) || !sameGroup(db, "epics", cols.epic_id as number, groupId))
+  )
     throw new HttpError(400, "epicId invalid");
-  if (cols.category_id != null && !canAccessRecord(db, userId, "category", cols.category_id as number))
+  if (
+    cols.category_id != null &&
+    (!canAccessRecord(db, userId, "category", cols.category_id as number) ||
+      !sameGroup(db, "categories", cols.category_id as number, groupId))
+  )
     throw new HttpError(400, "categoryId invalid");
-  if (cols.sprint_id != null && !canAccessRecord(db, userId, "sprint", cols.sprint_id as number))
+  if (
+    cols.sprint_id != null &&
+    (!canAccessRecord(db, userId, "sprint", cols.sprint_id as number) ||
+      !sameGroup(db, "sprints", cols.sprint_id as number, groupId))
+  )
     throw new HttpError(400, "sprintId invalid");
 }
 
-function activeSprintId(db: DB, groupId?: number): number | null {
+function activeSprintId(db: DB, groupId?: number | null): number | null {
   const r = groupId
     ? (db.prepare("SELECT id FROM sprints WHERE status = 'active' AND (group_id = ? OR group_id IS NULL) ORDER BY id DESC LIMIT 1").get(groupId) as { id: number } | undefined)
     : (db.prepare("SELECT id FROM sprints WHERE status = 'active' ORDER BY id DESC LIMIT 1").get() as { id: number } | undefined);
@@ -179,7 +189,9 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     if (!sprintId) throw new HttpError(400, "sprintId or backlog required");
     if (!Number.isInteger(sprintId) || sprintId <= 0 || !canAccessRecord(db, c.get("user").id, "sprint", sprintId))
       throw new HttpError(404, "not found");
-    return c.json(listTasks(db, "t.sprint_id = ? ORDER BY t.id", sprintId));
+    return c.json(
+      listTasks(db, "t.sprint_id = ? AND (t.group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR t.group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) ORDER BY t.id", sprintId, sprintId, sprintId),
+    );
   });
 
   app.get("/tasks/:id/history", (c) => {
@@ -201,19 +213,25 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     const user = c.get("user");
     if (!("title" in b)) throw new HttpError(400, "title required");
     const cols = columnsFrom(b);
-    const assignees = validUsers(db, v.ids(b.assigneeIds ?? [user.id], "assigneeIds"));
-    checkTaskRefs(db, user.id, cols);
-    const schedule = takeSchedule(cols);
-    normalize(null, cols);
     let gid = c.get("groupId");
     if (b.groupId != null) {
       const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
       if (!isGroupMember(db, requested, user.id)) throw new HttpError(403, "forbidden group");
       gid = requested;
     }
+    const assignees = validUsers(db, v.ids(b.assigneeIds ?? [user.id], "assigneeIds"), gid);
     if (gid !== c.get("groupId")) {
-      if (cols.category_id != null) cols.category_id = mapCategoryToGroup(db, cols.category_id as number, gid);
+      if (cols.category_id != null) {
+        if (!canAccessRecord(db, user.id, "category", cols.category_id as number)) throw new HttpError(400, "categoryId invalid");
+        cols.category_id = mapCategoryToGroup(db, cols.category_id as number, gid);
+      }
+      // The new-task dialog keeps the active workspace's epic when another workspace is chosen.
+      if (cols.epic_id != null) {
+        if (!canAccessRecord(db, user.id, "epic", cols.epic_id as number)) throw new HttpError(400, "epicId invalid");
+        if (!sameGroup(db, "epics", cols.epic_id as number, gid)) cols.epic_id = null;
+      }
       if (cols.sprint_id != null) {
+        if (!canAccessRecord(db, user.id, "sprint", cols.sprint_id as number)) throw new HttpError(400, "sprintId invalid");
         const sp = db.prepare("SELECT group_id, status FROM sprints WHERE id = ?").get(cols.sprint_id as number) as
           | { group_id: number | null; status: string }
           | undefined;
@@ -222,6 +240,9 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
         }
       }
     }
+    checkTaskRefs(db, user.id, gid, cols);
+    const schedule = takeSchedule(cols);
+    normalize(null, cols);
     if (!cols.sprint_id && !("backlog_rank" in cols)) cols.backlog_rank = nextBacklogRank(db);
     if (!("priority" in cols)) cols.priority = DEFAULT_PRIORITY;
     if (!("unplanned_at" in cols) && cols.sprint_id && cols.sprint_id === activeSprintId(db, gid)) cols.unplanned_at = nowIso();
@@ -260,17 +281,25 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     if (!prev || !canAccessRecord(db, userId, "task", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const cols = columnsFrom(b);
-    checkTaskRefs(db, userId, cols);
+    let targetGid: number | null = prev.groupId ?? null;
     if ("groupId" in b && b.groupId != null) {
       const nextGid = v.int(b.groupId, "groupId", 1, 1e9, false)!;
       if (!isGroupMember(db, nextGid, userId)) throw new HttpError(403, "forbidden group");
       if (nextGid !== prev.groupId) {
+        targetGid = nextGid;
         cols.group_id = nextGid;
         if (!("sprint_id" in cols)) cols.sprint_id = null;
+        if ("category_id" in cols && cols.category_id != null && !canAccessRecord(db, userId, "category", cols.category_id as number))
+          throw new HttpError(400, "categoryId invalid");
         const catId = ("category_id" in cols ? cols.category_id : prev.categoryId) as number | null;
         cols.category_id = mapCategoryToGroup(db, catId, nextGid);
+        if ("epic_id" in cols && cols.epic_id != null && !canAccessRecord(db, userId, "epic", cols.epic_id as number))
+          throw new HttpError(400, "epicId invalid");
+        const effEpicId = ("epic_id" in cols ? cols.epic_id : prev.epicId) as number | null;
+        if (effEpicId != null && !sameGroup(db, "epics", effEpicId, nextGid)) cols.epic_id = null;
       }
     }
+    checkTaskRefs(db, userId, targetGid, cols);
     const schedule = takeSchedule(cols);
     if (schedule && prev.blocks.length > 1) throw new HttpError(409, "task has several calendar parts");
     normalize(prev, cols);
@@ -278,8 +307,8 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
       cols.backlog_rank = nextBacklogRank(db);
     // Moving into the running sprint is unplanned work; leaving it clears the mark.
     if ("sprint_id" in cols && cols.sprint_id !== prev.sprintId && !("unplanned_at" in cols))
-      cols.unplanned_at = cols.sprint_id && cols.sprint_id === activeSprintId(db, c.get("groupId")) ? nowIso() : null;
-    const assignees = "assigneeIds" in b ? validUsers(db, v.ids(b.assigneeIds, "assigneeIds")) : null;
+      cols.unplanned_at = cols.sprint_id && cols.sprint_id === activeSprintId(db, targetGid) ? nowIso() : null;
+    const assignees = "assigneeIds" in b ? validUsers(db, v.ids(b.assigneeIds, "assigneeIds"), targetGid) : null;
     cols.updated_at = nowIso();
     tx(db, () => {
       const keys = Object.keys(cols);

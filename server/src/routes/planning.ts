@@ -5,7 +5,7 @@ import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { getSprint, getSprintByStatus, listSprints, listTasks, mapRetro } from "../db/repo.ts";
 import { sprintFocus } from "../db/focus.ts";
-import { canAccessRecord } from "../domain/authz.ts";
+import { canAccessRecord, sameGroup } from "../domain/authz.ts";
 import { computeMetrics, sprintReport } from "../domain/metrics.ts";
 import {
   cancelPlanning,
@@ -65,7 +65,9 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
   app.get("/sprints/:id/tasks", (c) => {
     const id = idParam(c);
     if (!canAccessRecord(db, c.get("user").id, "sprint", id)) throw new HttpError(404, "not found");
-    return c.json(listTasks(db, "t.sprint_id = ? ORDER BY t.id", id));
+    return c.json(
+      listTasks(db, "t.sprint_id = ? AND (t.group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR t.group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) ORDER BY t.id", id, id, id),
+    );
   });
 
   app.patch("/sprints/:id", async (c) => {
@@ -160,9 +162,14 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     const id = idParam(c);
     const userId = c.get("user").id;
     if (!canAccessRecord(db, userId, "retroItem", id)) throw new HttpError(404, "not found");
+    const retroGroup = db
+      .prepare("SELECT s.group_id FROM retro_items ri JOIN sprints s ON s.id = ri.sprint_id WHERE ri.id = ?")
+      .get(id) as { group_id: number | null } | undefined;
+    if (!retroGroup) throw new HttpError(404, "not found");
     const b = await body(c);
     const taskId = v.int(b.taskId, "taskId", 1, 1e9);
-    if (taskId && !canAccessRecord(db, userId, "task", taskId)) throw new HttpError(400, "unknown task");
+    if (taskId && (!canAccessRecord(db, userId, "task", taskId) || !sameGroup(db, "tasks", taskId, retroGroup.group_id)))
+      throw new HttpError(400, "unknown task");
     if (!db.prepare("UPDATE retro_items SET task_id = ? WHERE id = ?").run(taskId, id).changes) throw new HttpError(404, "not found");
     const item = mapRetro(db.prepare("SELECT * FROM retro_items WHERE id = ?").get(id) as any);
     emit(c, "retro.upsert", item);

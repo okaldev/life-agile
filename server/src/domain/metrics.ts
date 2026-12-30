@@ -25,8 +25,8 @@ export function burndown(
   const active = sprint;
   if (!active) return [];
   const tasks = db
-    .prepare(`SELECT points AS sp, status, done_at FROM tasks WHERE sprint_id = ? AND cancelled_at IS NULL${assignedTo("tasks.id", userId)}`)
-    .all(active.id) as { sp: number | null; status: string; done_at: string | null }[];
+    .prepare(`SELECT points AS sp, status, done_at FROM tasks WHERE sprint_id = ? AND (group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND cancelled_at IS NULL${assignedTo("tasks.id", userId)}`)
+    .all(active.id, active.id, active.id) as { sp: number | null; status: string; done_at: string | null }[];
   const planned = tasks.reduce((s, t) => s + (t.sp ?? 0), 0);
   const doneByDate = tasks
     .filter((t) => t.status === "done" && t.done_at)
@@ -54,10 +54,10 @@ export function sprintReport(db: DB, sprint: Sprint, userId: number | null = nul
   const openRows = db
     .prepare(
       `SELECT id, title, points AS sp, status, category_id AS categoryId FROM tasks
-       WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL${assignedTo("tasks.id", u)}
+       WHERE sprint_id = ? AND (group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL${assignedTo("tasks.id", u)}
        ORDER BY id`,
     )
-    .all(sprint.id) as { id: number; title: string; sp: number | null; status: "todo" | "in_progress" | "done"; categoryId: number | null }[];
+    .all(sprint.id, sprint.id, sprint.id) as { id: number; title: string; sp: number | null; status: "todo" | "in_progress" | "done"; categoryId: number | null }[];
   const taskAssignees = db.prepare("SELECT user_id FROM task_assignees WHERE task_id = ? ORDER BY user_id");
   const eventAttendees = db.prepare("SELECT user_id FROM calendar_event_attendees WHERE event_id = ? ORDER BY user_id");
   const open = openRows.map((t) => ({
@@ -76,7 +76,7 @@ export function sprintReport(db: DB, sprint: Sprint, userId: number | null = nul
            coalesce(t.points, 0) AS sp, t.category_id AS category_id,
            CASE WHEN t.recurring_rule_id IS NOT NULL THEN 1 ELSE 0 END AS is_recurring
          FROM v_task_blocks b JOIN tasks t ON t.id = b.task_id
-         WHERE t.sprint_id = ? AND t.cancelled_at IS NULL AND ${where}${assignedTo("t.id", u)}
+         WHERE t.sprint_id = ? AND (t.group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR t.group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND t.cancelled_at IS NULL AND ${where}${assignedTo("t.id", u)}
          UNION ALL
          SELECT e.id AS id, e.id AS ref_id, 'event', e.title, e.date,
            coalesce(e.sp, 0) AS sp, NULL AS category_id, 0 AS is_recurring
@@ -91,7 +91,7 @@ export function sprintReport(db: DB, sprint: Sprint, userId: number | null = nul
          WHERE l.date >= ? AND l.date <= ?${habitFilter} AND ${where.replaceAll("b.", "l.")}${u ? ` AND l.user_id = ${u}` : ""}
          ORDER BY 5, 4`,
       )
-      .all(sprint.id, from, to, from, to) as {
+      .all(sprint.id, sprint.id, sprint.id, from, to, from, to) as {
       id: number;
       ref_id: number;
       type: "part" | "event" | "habit";
