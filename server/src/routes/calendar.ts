@@ -22,6 +22,7 @@ import {
   syncFutureEvents,
   updateEvent,
 } from "../domain/events.ts";
+import { canAccessRecord } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedHabitLogClause, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { generateOccurrences, ruleHitsDate } from "../domain/recurrence.ts";
@@ -48,6 +49,13 @@ function range(c: C): { from: string; to: string } {
 
 export function calendarRoutes(db: DB): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
+
+  const visibleEventRules = (c: C) => {
+    const gid = c.get("groupId");
+    const uid = c.get("user").id;
+    const sharedForUser = isPersonalGroup(db, gid) ? { userId: uid, sharedGroupIds: userOtherGroupIds(db, uid) } : undefined;
+    return listEventRules(db, gid, sharedForUser);
+  };
 
   app.get("/calendar-events", (c) => {
     const { from, to } = range(c);
@@ -155,7 +163,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
       if (b.repeat.freq === "weekly" && mask === 0) throw new HttpError(400, "weekdaysMask required");
       const rule = createEventRule(db, { ...input, freq: b.repeat.freq, weekdaysMask: mask, startDate: date }, userId);
       created = materializeEvents(db, date, addDays(date, 20), rule.id);
-      emit(c, "eventRules.changed", listEventRules(db));
+      emit(c, "eventRules.changed", visibleEventRules(c));
     } else {
       created = [createEvent(db, input, userId).id];
     }
@@ -166,7 +174,9 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
 
   app.patch("/calendar-events/:id", async (c) => {
     const id = idParam(c);
-    if (!getEvent(db, id)) throw new HttpError(404, "not found");
+    if (!canAccessRecord(db, c.get("user").id, "calendarEvent", id)) throw new HttpError(404, "not found");
+    const existing = getEvent(db, id);
+    if (!existing) throw new HttpError(404, "not found");
     const b = await body(c);
     const patch: Record<string, unknown> = {};
     if ("title" in b) {
@@ -185,7 +195,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     }
     if ("startTime" in b) patch.startTime = v.time(b.startTime, "startTime");
     if ("endTime" in b) patch.endTime = v.time(b.endTime, "endTime");
-    if ("endDate" in b) patch.endDate = spanEnd((patch.date as string) ?? getEvent(db, id)!.date, b.endDate);
+    if ("endDate" in b) patch.endDate = spanEnd((patch.date as string) ?? existing.date, b.endDate);
     if ("status" in b) {
       if (!["planned", "done", "missed"].includes(b.status)) throw new HttpError(400, "bad status");
       patch.status = b.status;
@@ -200,6 +210,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
 
   app.delete("/calendar-events/:id", (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "calendarEvent", id)) throw new HttpError(404, "not found");
     const ev = getEvent(db, id);
     if (!ev) throw new HttpError(404, "not found");
     if (ev.ruleId) {
@@ -215,7 +226,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
   });
 
   // Event rules (series)
-  app.get("/event-rules", (c) => c.json(listEventRules(db)));
+  app.get("/event-rules", (c) => c.json(visibleEventRules(c)));
 
   const applyRule = (c: C, ruleId: number) => {
     const from = today();
@@ -223,11 +234,12 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     const created = materializeEvents(db, from, addDays(from, 20), ruleId);
     for (const id of removed) emit(c, "calendarEvent.delete", { id });
     for (const id of [...changed, ...created]) emit(c, "calendarEvent.upsert", getEvent(db, id));
-    emit(c, "eventRules.changed", listEventRules(db));
+    emit(c, "eventRules.changed", visibleEventRules(c));
   };
 
   app.patch("/event-rules/:id", async (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "eventRule", id)) throw new HttpError(404, "not found");
     if (!getEventRule(db, id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const cols: Record<string, unknown> = {};
@@ -265,6 +277,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
 
   app.delete("/event-rules/:id", (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "eventRule", id)) throw new HttpError(404, "not found");
     const rule = getEventRule(db, id);
     if (!rule) throw new HttpError(404, "not found");
     db.prepare("UPDATE event_rules SET active = 0, deleted_at = ? WHERE id = ?").run(new Date().toISOString(), id);
@@ -320,8 +333,9 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
   // Convert a task into a recurring rule.
   app.post("/tasks/:id/to-recurring", async (c) => {
     const taskId = idParam(c);
+    const userId = c.get("user").id;
     const task = getTask(db, taskId);
-    if (!task) throw new HttpError(404, "not found");
+    if (!task || !canAccessRecord(db, userId, "task", taskId)) throw new HttpError(404, "not found");
     if (task.recurringRuleId) throw new HttpError(409, "task is already recurring");
     const b = await body(c);
     const timesPerWeek = "timesPerWeek" in b ? v.int(b.timesPerWeek, "timesPerWeek", 1, 7) : null;
@@ -341,6 +355,8 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     if (!title) throw new HttpError(400, "title required");
     const description = "description" in b ? v.str(b.description ?? "", "description", 5000) : task.description;
     const categoryId = "categoryId" in b ? v.int(b.categoryId, "categoryId", 1, 1e9) : task.categoryId;
+    if ("categoryId" in b && categoryId != null && !canAccessRecord(db, userId, "category", categoryId))
+      throw new HttpError(400, "categoryId invalid");
     const active = "active" in b ? (b.active ? 1 : 0) : 1;
     const startTime = timesPerWeek ? null : "startTime" in b ? v.time(b.startTime, "startTime") : task.startTime;
     const endTime = startTime ? ("endTime" in b ? v.time(b.endTime, "endTime") : task.endTime) : null;
@@ -396,6 +412,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
   });
   app.delete("/ordinary-presets/:id", (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "ordinaryPreset", id)) throw new HttpError(404, "not found");
     if (!deleteOrdinaryPreset(db, id)) throw new HttpError(404, "not found");
     emit(c, "ordinaryPresets.changed", listOrdinaryPresets(db, visibleGroupIdsFor(db, c.get("groupId"), "sync_ordinary")));
     return c.json({ ok: true });

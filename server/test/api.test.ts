@@ -199,11 +199,15 @@ test("suggest: local suggestion without a Gemini key", async () => {
   const { app, cookie } = setup();
   const post = (path: string, body: unknown) =>
     app.request(path, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) });
-  await post("/api/tasks", { title: "Market alışverişi", categoryId: 1, sp: 2, assigneeIds: [1] });
+  const cats = (await (await app.request("/api/categories", { headers: { cookie } })).json()) as { id: number; name: string }[];
+  const evId = cats.find((c) => c.name === "Ev")!.id;
+  const created = await post("/api/tasks", { title: "Market alışverişi", categoryId: evId, sp: 2, assigneeIds: [1] });
+  assert.equal(created.status, 201);
+  const task = (await created.json()) as { id: number };
   const s = await (await post("/api/suggest", { title: "Haftalık market" })).json();
-  assert.deepEqual(s, { categoryId: 1, newCategory: null, sp: 2, source: "local", basedOn: ["Market alışverişi"] });
+  assert.deepEqual(s, { categoryId: evId, newCategory: null, sp: 2, source: "local", basedOn: ["Market alışverişi"] });
   // An existing task is not its own example.
-  const own = await (await post("/api/suggest", { title: "Market alışverişi", taskId: 1 })).json();
+  const own = await (await post("/api/suggest", { title: "Market alışverişi", taskId: task.id })).json();
   assert.equal(own.basedOn.length, 0);
   assert.equal((await post("/api/categories/suggest", {})).status, 409); // needs a Gemini key
   assert.equal((await (await post("/api/suggest", { title: "" })).json()).source, "none");
@@ -236,16 +240,25 @@ test("planned habits: only good habits, stats count only done logs, 404 is not c
 test("comments: only the author deletes, delete is in history and activity", async () => {
   const { app, db, cookie } = setup();
   const bob = `la_session=${createSession(db, 2).id}`;
-  const call = async (method: string, path: string, body?: unknown, who = cookie) =>
-    app.request(path, { method, headers: { cookie: who, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const t = (await (await call("POST", "/api/tasks", { title: "Ödev", assigneeIds: [1] })).json()) as any;
-  const cm = (await (await call("POST", `/api/tasks/${t.id}/comments`, { body: "not" })).json()) as any;
-  assert.equal((await call("DELETE", `/api/comments/${cm.id}`, undefined, bob)).status, 403);
-  assert.equal((await call("DELETE", `/api/comments/${cm.id}`)).status, 200);
-  assert.equal((await call("DELETE", `/api/comments/${cm.id}`)).status, 404);
-  const detail = (await (await call("GET", `/api/tasks/${t.id}`)).json()) as any;
+  const call = async (method: string, path: string, body?: unknown, who = cookie, extra: Record<string, string> = {}) =>
+    app.request(path, {
+      method,
+      headers: { cookie: who, "content-type": "application/json", ...extra },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  // Put Alice and Bob in a shared workspace so Bob has workspace access and hits the author-only 403 check.
+  const ws = (await (await call("POST", "/api/groups", { name: "Ortak" })).json()) as { group: { id: number } };
+  const inv = (await (await call("POST", `/api/groups/${ws.group.id}/invites`, {})).json()) as { token: string };
+  await call("POST", "/api/groups/join", { token: inv.token }, bob);
+  const hdr = { "x-group-id": String(ws.group.id) };
+  const t = (await (await call("POST", "/api/tasks", { title: "Ödev", assigneeIds: [1] }, cookie, hdr)).json()) as any;
+  const cm = (await (await call("POST", `/api/tasks/${t.id}/comments`, { body: "not" }, cookie, hdr)).json()) as any;
+  assert.equal((await call("DELETE", `/api/comments/${cm.id}`, undefined, bob, hdr)).status, 403);
+  assert.equal((await call("DELETE", `/api/comments/${cm.id}`, undefined, cookie, hdr)).status, 200);
+  assert.equal((await call("DELETE", `/api/comments/${cm.id}`, undefined, cookie, hdr)).status, 404);
+  const detail = (await (await call("GET", `/api/tasks/${t.id}`, undefined, cookie, hdr)).json()) as any;
   assert.equal(detail.comments.length, 0);
-  const h = (await (await call("GET", `/api/tasks/${t.id}/history`)).json()) as any[];
+  const h = (await (await call("GET", `/api/tasks/${t.id}/history`, undefined, cookie, hdr)).json()) as any[];
   assert.equal(h[0].field, "comment.remove");
   const act = db.prepare("SELECT action FROM activity ORDER BY id DESC LIMIT 1").get() as any;
   assert.equal(act.action, "comment.remove");

@@ -4,6 +4,7 @@ import type { VisionItem, VisionItemKind } from "../../../shared/types.ts";
 import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
+import { canAccessRecord } from "../domain/authz.ts";
 import { isGroupMember } from "../domain/groups.ts";
 import { body, emit, HttpError, idParam, v } from "./common.ts";
 
@@ -109,9 +110,8 @@ export function visionRoutes(db: DB): Hono<AppEnv> {
 
     let epicId: number | null = b.epicId != null ? v.int(b.epicId, "epicId", 1, 1e9) : null;
     if (kind === "epic" && epicId == null) throw new HttpError(400, "epicId required");
-    if (epicId != null) {
-      const ep = db.prepare("SELECT id FROM epics WHERE id = ?").get(epicId);
-      if (!ep) throw new HttpError(400, "epicId invalid");
+    if (epicId != null && !canAccessRecord(db, c.get("user").id, "epic", epicId)) {
+      throw new HttpError(400, "epicId invalid");
     }
 
     const nextZ = ((db.prepare("SELECT coalesce(max(z_index), 0) + 1 AS z FROM vision_items WHERE group_id = ?").get(gid) as { z: number }).z) || 1;
@@ -144,7 +144,7 @@ export function visionRoutes(db: DB): Hono<AppEnv> {
     if ("color" in b) cols.color = v.str(b.color ?? "", "color", 30);
     if ("epicId" in b) {
       const epicId = b.epicId == null ? null : v.int(b.epicId, "epicId", 1, 1e9);
-      if (epicId != null && !db.prepare("SELECT 1 FROM epics WHERE id = ?").get(epicId)) throw new HttpError(400, "epicId invalid");
+      if (epicId != null && !canAccessRecord(db, c.get("user").id, "epic", epicId)) throw new HttpError(400, "epicId invalid");
       cols.epic_id = epicId;
     }
     if (Object.keys(cols).length === 0) return c.json(prev);

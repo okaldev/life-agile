@@ -7,6 +7,7 @@ import { nowIso, tx } from "../db/db.ts";
 import { insertItem, updateItem } from "../db/items.ts";
 import { getHabit, getHabitLog, listHabits, mapHabitLog } from "../db/repo.ts";
 import { cleanSpan } from "../domain/blocks.ts";
+import { canAccessRecord } from "../domain/authz.ts";
 import { isGroupMember, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { motivationMessages } from "../domain/habits.ts";
@@ -44,9 +45,10 @@ function habitTargetCount(kind: "bad" | "good", unit: "count" | "minutes", x: un
 
 type Row = Record<string, any>;
 
-function getHabitRow(db: DB, id: number): Row {
+function getHabitRow(db: DB, id: number, userId: number): Row {
+  if (!canAccessRecord(db, userId, "habit", id)) throw new HttpError(404, "not found");
   const r = db.prepare("SELECT * FROM bad_habits WHERE id = ?").get(id) as Row | undefined;
-  if (!r) throw new HttpError(404, "habit not found");
+  if (!r) throw new HttpError(404, "not found");
   return r;
 }
 
@@ -130,7 +132,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
 
   app.patch("/habits/:id", async (c) => {
     const id = idParam(c);
-    const row = getHabitRow(db, id);
+    const row = getHabitRow(db, id, c.get("user").id);
     const b = await body(c);
     if ("kind" in b) db.prepare("UPDATE bad_habits SET kind = ? WHERE id = ?").run(habitKind(b.kind), id);
     if ("name" in b) {
@@ -151,7 +153,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
   /** Join a habit or update a member's personal target (period, count, and unit). */
   app.put("/habits/:id/member", async (c) => {
     const id = idParam(c);
-    const row = getHabitRow(db, id);
+    const row = getHabitRow(db, id, c.get("user").id);
     const kind = habitKind(row.kind);
     const b = await body(c);
     const userId = logUser(db, c, b.userId);
@@ -173,7 +175,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
   /** Leave a habit (stops tracking for that user; past logs stay). */
   app.delete("/habits/:id/member", (c) => {
     const id = idParam(c);
-    getHabitRow(db, id);
+    getHabitRow(db, id, c.get("user").id);
     const q = c.req.query("userId");
     const userId = logUser(db, c, q ? Number(q) : undefined);
     db.prepare("DELETE FROM habit_members WHERE habit_id = ? AND user_id = ?").run(id, userId);
@@ -184,7 +186,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
   /** A habit with logs is archived (its stats stay); a habit without logs is deleted. */
   app.delete("/habits/:id", (c) => {
     const id = idParam(c);
-    getHabitRow(db, id);
+    getHabitRow(db, id, c.get("user").id);
     const used = db.prepare("SELECT 1 FROM habit_logs WHERE habit_id = ? LIMIT 1").get(id);
     if (used) db.prepare("UPDATE bad_habits SET archived_at = coalesce(archived_at, ?) WHERE id = ?").run(nowIso(), id);
     else db.prepare("DELETE FROM bad_habits WHERE id = ?").run(id);
@@ -222,7 +224,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
   app.post("/habit-logs", async (c) => {
     const b = await body(c);
     const habitId = v.int(b.habitId, "habitId", 1, 1e9, false)!;
-    const habit = getHabitRow(db, habitId);
+    const habit = getHabitRow(db, habitId, c.get("user").id);
     if (habit.archived_at) throw new HttpError(400, "habit archived");
     const date = v.date(b.date, "date");
     if (!date) throw new HttpError(400, "date required");
@@ -255,15 +257,17 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
 
   app.patch("/habit-logs/:id", async (c) => {
     const id = idParam(c);
+    const callerId = c.get("user").id;
     const prev = getHabitLog(db, id);
-    if (!prev) throw new HttpError(404, "not found");
+    if (!prev || !canAccessRecord(db, callerId, "habitLog", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     let habitId = prev.habitId;
     if ("habitId" in b) {
       habitId = v.int(b.habitId, "habitId", 1, 1e9, false)!;
-      getHabitRow(db, habitId);
+      if (!canAccessRecord(db, callerId, "habit", habitId)) throw new HttpError(404, "not found");
     }
-    const habitRow = getHabitRow(db, habitId);
+    const habitRow = db.prepare("SELECT * FROM bad_habits WHERE id = ?").get(habitId) as Row | undefined;
+    if (!habitRow) throw new HttpError(404, "not found");
     const status = logStatus(habitRow.kind, b.status, prev.status);
     let date = prev.date;
     if ("date" in b) {
@@ -293,12 +297,12 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
   app.delete("/habit-logs/:id", (c) => {
     const id = idParam(c);
     const log = getHabitLog(db, id);
-    if (!log) throw new HttpError(404, "not found");
+    if (!log || !canAccessRecord(db, c.get("user").id, "habitLog", id)) throw new HttpError(404, "not found");
     db.prepare("DELETE FROM habit_logs WHERE id = ?").run(id);
     emitHabits(db, c);
     emit(c, "habitLog.delete", { id });
-    const habit = getHabitRow(db, log.habitId);
-    logActivity(db, c, "delete", "habitLog", id, `"${habit.name}" kaydını sildi`);
+    const habit = db.prepare("SELECT name FROM bad_habits WHERE id = ?").get(log.habitId) as { name: string } | undefined;
+    if (habit) logActivity(db, c, "delete", "habitLog", id, `"${habit.name}" kaydını sildi`);
     return c.json({ ok: true });
   });
 

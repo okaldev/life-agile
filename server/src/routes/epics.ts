@@ -5,6 +5,7 @@ import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { getEpic, getTask, listEpics, listTasks } from "../db/repo.ts";
+import { canAccessRecord } from "../domain/authz.ts";
 import { isGroupMember } from "../domain/groups.ts";
 import { body, emit, HttpError, idParam, logActivity, v } from "./common.ts";
 
@@ -40,8 +41,9 @@ export function epicRoutes(db: DB): Hono<AppEnv> {
 
   app.get("/epics/:id/tasks", (c) => {
     const id = idParam(c);
-    if (!getEpic(db, id)) throw new HttpError(404, "not found");
-    return c.json(listTasks(db, "t.epic_id = ? ORDER BY t.id", id));
+    const userId = c.get("user").id;
+    if (!canAccessRecord(db, userId, "epic", id)) throw new HttpError(404, "not found");
+    return c.json(listTasks(db, "t.epic_id = ? ORDER BY t.id", id).filter((t) => canAccessRecord(db, userId, "task", t.id)));
   });
 
   app.post("/epics", async (c) => {
@@ -69,7 +71,7 @@ export function epicRoutes(db: DB): Hono<AppEnv> {
   app.patch("/epics/:id", async (c) => {
     const id = idParam(c);
     const prev = getEpic(db, id);
-    if (!prev) throw new HttpError(404, "not found");
+    if (!prev || !canAccessRecord(db, c.get("user").id, "epic", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const cols: Record<string, unknown> = {};
     if ("title" in b) {
@@ -103,7 +105,7 @@ export function epicRoutes(db: DB): Hono<AppEnv> {
   app.delete("/epics/:id", (c) => {
     const id = idParam(c);
     const epic = getEpic(db, id);
-    if (!epic) throw new HttpError(404, "not found");
+    if (!epic || !canAccessRecord(db, c.get("user").id, "epic", id)) throw new HttpError(404, "not found");
     // The tasks stay; ON DELETE SET NULL clears their epic_id.
     const taskIds = (db.prepare("SELECT id FROM tasks WHERE epic_id = ?").all(id) as { id: number }[]).map((r) => r.id);
     tx(db, () => {

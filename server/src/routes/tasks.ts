@@ -6,6 +6,7 @@ import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { getTask, getTaskDetail, listTasks, mapChecklist, mapComment, setAssignees } from "../db/repo.ts";
 import { addBlock, deleteBlock, followTaskStatus, getBlock, setBlockStatus, updateBlockTime } from "../domain/blocks.ts";
+import { canAccessRecord } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
 import { diffTask, listHistory, recordHistory } from "../domain/history.ts";
 import { settleDoneTask } from "../domain/sprint.ts";
@@ -23,9 +24,14 @@ function validUsers(db: DB, ids: number[]): number[] {
   return ids;
 }
 
-/** An epicId must point to an existing epic (else the foreign key would fail with 500). */
-function checkEpic(db: DB, cols: Record<string, unknown>): void {
-  if (cols.epic_id != null && !db.prepare("SELECT 1 FROM epics WHERE id = ?").get(cols.epic_id as number)) throw new HttpError(400, "epicId invalid");
+/** Validates referenced epicId, categoryId, and sprintId are existing and accessible to the caller. */
+function checkTaskRefs(db: DB, userId: number, cols: Record<string, unknown>): void {
+  if (cols.epic_id != null && !canAccessRecord(db, userId, "epic", cols.epic_id as number))
+    throw new HttpError(400, "epicId invalid");
+  if (cols.category_id != null && !canAccessRecord(db, userId, "category", cols.category_id as number))
+    throw new HttpError(400, "categoryId invalid");
+  if (cols.sprint_id != null && !canAccessRecord(db, userId, "sprint", cols.sprint_id as number))
+    throw new HttpError(400, "sprintId invalid");
 }
 
 function activeSprintId(db: DB, groupId?: number): number | null {
@@ -171,17 +177,21 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     }
     const sprintId = Number(c.req.query("sprintId"));
     if (!sprintId) throw new HttpError(400, "sprintId or backlog required");
+    if (!Number.isInteger(sprintId) || sprintId <= 0 || !canAccessRecord(db, c.get("user").id, "sprint", sprintId))
+      throw new HttpError(404, "not found");
     return c.json(listTasks(db, "t.sprint_id = ? ORDER BY t.id", sprintId));
   });
 
   app.get("/tasks/:id/history", (c) => {
     const id = idParam(c);
-    if (!getTask(db, id)) throw new HttpError(404, "not found");
+    if (!canAccessRecord(db, c.get("user").id, "task", id)) throw new HttpError(404, "not found");
     return c.json(listHistory(db, id));
   });
 
   app.get("/tasks/:id", (c) => {
-    const t = getTaskDetail(db, idParam(c));
+    const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "task", id)) throw new HttpError(404, "not found");
+    const t = getTaskDetail(db, id);
     if (!t) throw new HttpError(404, "not found");
     return c.json(t);
   });
@@ -192,7 +202,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     if (!("title" in b)) throw new HttpError(400, "title required");
     const cols = columnsFrom(b);
     const assignees = validUsers(db, v.ids(b.assigneeIds ?? [user.id], "assigneeIds"));
-    checkEpic(db, cols);
+    checkTaskRefs(db, user.id, cols);
     const schedule = takeSchedule(cols);
     normalize(null, cols);
     let gid = c.get("groupId");
@@ -245,13 +255,15 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
 
   app.patch("/tasks/:id", async (c) => {
     const id = idParam(c);
+    const userId = c.get("user").id;
     const prev = getTask(db, id);
-    if (!prev) throw new HttpError(404, "not found");
+    if (!prev || !canAccessRecord(db, userId, "task", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const cols = columnsFrom(b);
+    checkTaskRefs(db, userId, cols);
     if ("groupId" in b && b.groupId != null) {
       const nextGid = v.int(b.groupId, "groupId", 1, 1e9, false)!;
-      if (!isGroupMember(db, nextGid, c.get("user").id)) throw new HttpError(403, "forbidden group");
+      if (!isGroupMember(db, nextGid, userId)) throw new HttpError(403, "forbidden group");
       if (nextGid !== prev.groupId) {
         cols.group_id = nextGid;
         if (!("sprint_id" in cols)) cols.sprint_id = null;
@@ -259,7 +271,6 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
         cols.category_id = mapCategoryToGroup(db, catId, nextGid);
       }
     }
-    checkEpic(db, cols);
     const schedule = takeSchedule(cols);
     if (schedule && prev.blocks.length > 1) throw new HttpError(409, "task has several calendar parts");
     normalize(prev, cols);
@@ -300,7 +311,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   app.delete("/tasks/:id", (c) => {
     const id = idParam(c);
     const prev = getTask(db, id);
-    if (!prev) throw new HttpError(404, "not found");
+    if (!prev || !canAccessRecord(db, c.get("user").id, "task", id)) throw new HttpError(404, "not found");
     db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
     emit(c, "task.delete", { id });
     logActivity(db, c, "delete", "task", id, `"${shortTitle(prev)}" görevini sildi`);
@@ -309,12 +320,18 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
 
   app.post("/backlog/reorder", async (c) => {
     const ids = v.ids((await body(c)).ids, "ids");
+    const userId = c.get("user").id;
+    for (const id of ids) {
+      if (!canAccessRecord(db, userId, "task", id)) throw new HttpError(404, "not found");
+    }
     tx(db, () => {
       const upd = db.prepare("UPDATE tasks SET backlog_rank = ? WHERE id = ? AND sprint_id IS NULL");
       ids.forEach((id, i) => upd.run(i + 1, id));
     });
-    const tasks = listTasks(db, "t.sprint_id IS NULL");
-    for (const t of tasks) if (ids.includes(t.id)) emit(c, "task.upsert", t);
+    if (ids.length) {
+      const tasks = listTasks(db, `t.sprint_id IS NULL AND t.id IN (${ids.map(() => "?").join(",")})`, ...ids);
+      for (const t of tasks) emit(c, "task.upsert", t);
+    }
     return c.json({ ok: true });
   });
 
@@ -322,7 +339,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   app.post("/tasks/:id/blocks", async (c) => {
     const taskId = idParam(c);
     const task = getTask(db, taskId);
-    if (!task) throw new HttpError(404, "not found");
+    if (!task || !canAccessRecord(db, c.get("user").id, "task", taskId)) throw new HttpError(404, "not found");
     const b = await body(c);
     const date = v.date(b.date, "date");
     if (!date) throw new HttpError(400, "date required");
@@ -344,7 +361,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   app.patch("/blocks/:id", async (c) => {
     const id = idParam(c);
     const prev = getBlock(db, id);
-    if (!prev) throw new HttpError(404, "not found");
+    if (!prev || !canAccessRecord(db, c.get("user").id, "task", prev.taskId)) throw new HttpError(404, "not found");
     const taskBefore = getTask(db, prev.taskId)!;
     const b = await body(c);
     const time: Schedule = {};
@@ -383,9 +400,11 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   });
 
   app.delete("/blocks/:id", (c) => {
-    const before = getBlock(db, idParam(c));
-    const taskId = deleteBlock(db, idParam(c));
-    if (taskId === null || !before) throw new HttpError(404, "not found");
+    const id = idParam(c);
+    const before = getBlock(db, id);
+    if (!before || !canAccessRecord(db, c.get("user").id, "task", before.taskId)) throw new HttpError(404, "not found");
+    const taskId = deleteBlock(db, id);
+    if (taskId === null) throw new HttpError(404, "not found");
     recordHistory(db, taskId, c.get("user").id, [
       { field: "part.remove", oldValue: { date: before.date, startTime: before.startTime, endTime: before.endTime }, newValue: null },
     ]);
@@ -402,7 +421,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
 
   app.post("/tasks/:id/checklist", async (c) => {
     const taskId = idParam(c);
-    if (!getTask(db, taskId)) throw new HttpError(404, "not found");
+    if (!canAccessRecord(db, c.get("user").id, "task", taskId)) throw new HttpError(404, "not found");
     const text = v.str((await body(c)).text, "text", 500);
     if (!text) throw new HttpError(400, "text required");
     const res = db
@@ -419,7 +438,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   app.patch("/checklist/:id", async (c) => {
     const id = idParam(c);
     const row = db.prepare("SELECT * FROM checklist_items WHERE id = ?").get(id) as any;
-    if (!row) throw new HttpError(404, "not found");
+    if (!row || !canAccessRecord(db, c.get("user").id, "task", row.task_id)) throw new HttpError(404, "not found");
     const b = await body(c);
     if ("text" in b) db.prepare("UPDATE checklist_items SET text = ? WHERE id = ?").run(v.str(b.text, "text", 500), id);
     if ("done" in b && !!b.done !== !!row.done) {
@@ -433,7 +452,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   app.delete("/checklist/:id", (c) => {
     const id = idParam(c);
     const row = db.prepare("SELECT * FROM checklist_items WHERE id = ?").get(id) as any;
-    if (!row) throw new HttpError(404, "not found");
+    if (!row || !canAccessRecord(db, c.get("user").id, "task", row.task_id)) throw new HttpError(404, "not found");
     db.prepare("DELETE FROM checklist_items WHERE id = ?").run(id);
     touch(c, row.task_id);
     return c.json({ ok: true });
@@ -443,7 +462,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   app.post("/tasks/:id/comments", async (c) => {
     const taskId = idParam(c);
     const task = getTask(db, taskId);
-    if (!task) throw new HttpError(404, "not found");
+    if (!task || !canAccessRecord(db, c.get("user").id, "task", taskId)) throw new HttpError(404, "not found");
     const text = v.str((await body(c)).body, "body", 5000);
     if (!text) throw new HttpError(400, "body required");
     const res = db.prepare("INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)").run(taskId, c.get("user").id, text);
@@ -456,7 +475,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   app.delete("/comments/:id", (c) => {
     const id = idParam(c);
     const row = db.prepare("SELECT * FROM comments WHERE id = ?").get(id) as any;
-    if (!row) throw new HttpError(404, "not found");
+    if (!row || !canAccessRecord(db, c.get("user").id, "task", row.task_id)) throw new HttpError(404, "not found");
     if (row.user_id !== c.get("user").id) throw new HttpError(403, "own comments only");
     db.prepare("DELETE FROM comments WHERE id = ?").run(id);
     recordHistory(db, row.task_id, c.get("user").id, [{ field: "comment.remove", oldValue: null, newValue: null }]);

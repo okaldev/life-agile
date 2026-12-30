@@ -5,6 +5,7 @@ import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { activeRow, checkMin, currentRound, firstFocusDate, focusRange, sharesStats, lastTaskId, liveOf, loadSession, nextRound, openSegment, sessionRow, settle } from "../db/focus.ts";
 import { getTask } from "../db/repo.ts";
+import { canAccessRecord } from "../domain/authz.ts";
 import { minutesLost } from "../domain/focus.ts";
 import { computeFocusStats } from "../domain/focusStats.ts";
 import { addDays, localToUtc, today } from "../domain/time.ts";
@@ -22,10 +23,10 @@ export function emitFocus(userId: number, live: unknown, by: number | null, clie
   broadcast("focus.changed", { userId, live }, by, clientId);
 }
 
-function taskIdOrNull(db: DB, x: unknown): number | null {
+function taskIdOrNull(db: DB, userId: number, x: unknown): number | null {
   if (x === null || x === undefined) return null;
   const id = v.int(x, "taskId", 1, 1e12, false)!;
-  if (!getTask(db, id)) throw new HttpError(400, "unknown task");
+  if (!canAccessRecord(db, userId, "task", id)) throw new HttpError(400, "unknown task");
   return id;
 }
 
@@ -69,13 +70,13 @@ type RoundAnswer = {
   overtimeMin: number;
 };
 
-function roundAnswer(db: DB, b: Record<string, any>): RoundAnswer {
+function roundAnswer(db: DB, userId: number, b: Record<string, any>): RoundAnswer {
   const note = b.note === undefined || b.note === null ? "" : v.str(b.note, "note", 2000);
   const results: RoundAnswer["results"] = [];
   if (b.results !== undefined) {
     if (!Array.isArray(b.results)) throw new HttpError(400, "results must be a list");
     for (const r of b.results) {
-      const taskId = taskIdOrNull(db, r?.taskId);
+      const taskId = taskIdOrNull(db, userId, r?.taskId);
       if (!taskId) throw new HttpError(400, "result needs a task");
       if (r.outcome !== "done" && r.outcome !== "progress") throw new HttpError(400, "outcome must be done or progress");
       results.push({ taskId, outcome: r.outcome, note: r.note ? v.str(r.note, "note", 500) : null });
@@ -218,13 +219,13 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     const expectedMin =
       mode === "open" && b.expectedMin !== undefined && b.expectedMin !== null ? v.int(b.expectedMin, "expectedMin", 15, 960, false)! : null;
     const taskIds = b.taskIds === undefined ? [] : v.ids(b.taskIds, "taskIds");
-    for (const id of taskIds) if (!getTask(db, id)) throw new HttpError(400, "unknown task");
-    const activeTaskId = b.activeTaskId === undefined ? (taskIds[0] ?? null) : taskIdOrNull(db, b.activeTaskId);
+    for (const id of taskIds) if (!canAccessRecord(db, me(c), "task", id)) throw new HttpError(400, "unknown task");
+    const activeTaskId = b.activeTaskId === undefined ? (taskIds[0] ?? null) : taskIdOrNull(db, me(c), b.activeTaskId);
     const note = b.note === undefined ? "" : v.str(b.note, "note", 2000);
     let blockId: number | null = null;
     if (b.blockId !== undefined && b.blockId !== null) {
       blockId = v.int(b.blockId, "blockId", 1, 1e12, false)!;
-      if (!db.prepare("SELECT 1 FROM task_blocks WHERE id = ?").get(blockId)) throw new HttpError(400, "unknown block");
+      if (!canAccessRecord(db, me(c), "block", blockId)) throw new HttpError(400, "unknown block");
     }
     const at = nowIso();
     const id = tx(db, () => {
@@ -262,7 +263,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     const b = await body(c);
     const s = current(c);
     if (s.phase !== "work") throw new HttpError(409, "switch only while working");
-    const taskId = taskIdOrNull(db, b.taskId);
+    const taskId = taskIdOrNull(db, me(c), b.taskId);
     const open = openSegment(s);
     if (open?.taskId === taskId) return c.json(s);
     const at = nowIso();
@@ -277,7 +278,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
   app.post("/focus/current/tasks", async (c) => {
     const b = await body(c);
     const s = current(c);
-    addSessionTask(db, s.id, taskIdOrNull(db, b.taskId));
+    addSessionTask(db, s.id, taskIdOrNull(db, me(c), b.taskId));
     return c.json(changed(c));
   });
 
@@ -358,7 +359,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     const b = await body(c);
     const s = current(c);
     const inBreak = s.phase === "break";
-    const answer = inBreak ? null : roundAnswer(db, b);
+    const answer = inBreak ? null : roundAnswer(db, me(c), b);
     const brk = inBreak ? breakAnswer(db, me(c), b, false) : null;
     const at = nowIso();
     tx(db, () => {
@@ -398,7 +399,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     const b = await body(c);
     const s = current(c);
     if (s.phase !== "review") throw new HttpError(409, "answer the block first");
-    const answer = roundAnswer(db, b);
+    const answer = roundAnswer(db, me(c), b);
     const round = currentRound(s);
     const minutes = b.breakMin !== undefined && b.breakMin !== null ? v.int(b.breakMin, "breakMin", 1, 240, false)! : round.breakMin;
     if (!minutes) throw new HttpError(400, "breakMin required");
@@ -533,10 +534,10 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     return c.json(rows.map(mapActivity));
   });
 
-  const habitOrNull = (x: unknown): number | null => {
+  const habitOrNull = (userId: number, x: unknown): number | null => {
     if (x === null || x === undefined) return null;
     const id = v.int(x, "habitId", 1, 1e12, false)!;
-    if (!db.prepare("SELECT 1 FROM bad_habits WHERE id = ?").get(id)) throw new HttpError(400, "unknown habit");
+    if (!canAccessRecord(db, userId, "habit", id)) throw new HttpError(400, "unknown habit");
     return id;
   };
 
@@ -548,7 +549,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     if (!name) throw new HttpError(400, "name required");
     const res = db
       .prepare("INSERT INTO break_activities (user_id, category, name, habit_id) VALUES (?, ?, ?, ?)")
-      .run(me(c), category, name, habitOrNull(b.habitId));
+      .run(me(c), category, name, habitOrNull(me(c), b.habitId));
     broadcast("focus.changed", { userId: me(c), live: liveOf(db, me(c)), activities: true }, me(c), c.get("clientId"));
     return c.json(mapActivity(db.prepare("SELECT * FROM break_activities WHERE id = ?").get(Number(res.lastInsertRowid)) as Row), 201);
   });
@@ -563,7 +564,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
       if (!name) throw new HttpError(400, "name required");
       db.prepare("UPDATE break_activities SET name = ? WHERE id = ?").run(name, id);
     }
-    if ("habitId" in b) db.prepare("UPDATE break_activities SET habit_id = ? WHERE id = ?").run(habitOrNull(b.habitId), id);
+    if ("habitId" in b) db.prepare("UPDATE break_activities SET habit_id = ? WHERE id = ?").run(habitOrNull(me(c), b.habitId), id);
     if ("archived" in b) db.prepare("UPDATE break_activities SET archived = ? WHERE id = ?").run(b.archived ? 1 : 0, id);
     broadcast("focus.changed", { userId: me(c), live: liveOf(db, me(c)), activities: true }, me(c), c.get("clientId"));
     return c.json(mapActivity(db.prepare("SELECT * FROM break_activities WHERE id = ?").get(id) as Row));
@@ -655,7 +656,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
   app.post("/focus/sessions", async (c) => {
     const b = await body(c);
     const { start, end } = localSpan(b);
-    const taskId = taskIdOrNull(db, b.taskId);
+    const taskId = taskIdOrNull(db, me(c), b.taskId);
     const note = b.note ? v.str(b.note, "note", 2000) : null;
     const id = tx(db, () => {
       const res = db
@@ -691,7 +692,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
       }
       if ("taskId" in b) {
         if (seg.kind !== "work") throw new HttpError(400, "only work time has a task");
-        const taskId = taskIdOrNull(db, b.taskId);
+        const taskId = taskIdOrNull(db, me(c), b.taskId);
         db.prepare("UPDATE focus_segments SET task_id = ? WHERE id = ?").run(taskId, id);
         addSessionTask(db, seg.session_id, taskId);
       }

@@ -5,6 +5,7 @@ import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { getSprint, getSprintByStatus, listSprints, listTasks, mapRetro } from "../db/repo.ts";
 import { sprintFocus } from "../db/focus.ts";
+import { canAccessRecord } from "../domain/authz.ts";
 import { computeMetrics, sprintReport } from "../domain/metrics.ts";
 import {
   cancelPlanning,
@@ -52,18 +53,24 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     return c.json(computeMetrics(db, undefined, Number.isInteger(u) && u > 0 ? u : null, c.get("groupId")));
   });
   app.get("/sprints/:id/report", (c) => {
-    const sprint = getSprint(db, idParam(c));
+    const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "sprint", id)) throw new HttpError(404, "not found");
+    const sprint = getSprint(db, id);
     if (!sprint) throw new HttpError(404, "not found");
     const u = Number(c.req.query("userId"));
     const report = sprintReport(db, sprint, Number.isInteger(u) && u > 0 ? u : null);
     const focus = sprintFocus(db, c.get("user").id, sprint.startDate, sprint.endDate, report.stats.perUser);
     return c.json({ ...report, focus });
   });
-  app.get("/sprints/:id/tasks", (c) => c.json(listTasks(db, "t.sprint_id = ? ORDER BY t.id", idParam(c))));
+  app.get("/sprints/:id/tasks", (c) => {
+    const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "sprint", id)) throw new HttpError(404, "not found");
+    return c.json(listTasks(db, "t.sprint_id = ? ORDER BY t.id", id));
+  });
 
   app.patch("/sprints/:id", async (c) => {
     const id = idParam(c);
-    if (!getSprint(db, id)) throw new HttpError(404, "not found");
+    if (!canAccessRecord(db, c.get("user").id, "sprint", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     if ("goal" in b) db.prepare("UPDATE sprints SET goal = ? WHERE id = ?").run(v.str(b.goal, "goal", 300), id);
     broadcastAll(c);
@@ -72,6 +79,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
 
   app.put("/sprints/:id/members/:userId", async (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "sprint", id)) throw new HttpError(404, "not found");
     const userId = idParam(c, "userId");
     const target = v.int((await body(c)).targetSp, "targetSp", 0, 500, false)!;
     const res = db
@@ -106,6 +114,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     const planned = getSprintByStatus(db, "planned", c.get("groupId"));
     if (!planned) throw new HttpError(409, "no planning session");
     const ruleId = v.int(b.ruleId, "ruleId", 1, 1e9, false)!;
+    if (!canAccessRecord(db, c.get("user").id, "recurringRule", ruleId)) throw new HttpError(404, "not found");
     const sp = v.points(b.sp, "sp");
     const ids = setRecurringSp(db, planned.id, ruleId, sp);
     for (const t of listTasks(db, `t.id IN (${ids.map(() => "?").join(",") || "NULL"})`, ...ids))
@@ -140,6 +149,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
 
   app.get("/retro/:sprintId", (c) => {
     const id = idParam(c, "sprintId");
+    if (!canAccessRecord(db, c.get("user").id, "sprint", id)) throw new HttpError(404, "not found");
     return c.json(
       (db.prepare("SELECT * FROM retro_items WHERE sprint_id = ? ORDER BY id").all(id) as any[]).map(mapRetro),
     );
@@ -148,9 +158,11 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
   /** Links an action to the task made from it ({taskId} or null). */
   app.patch("/retro/items/:id", async (c) => {
     const id = idParam(c);
+    const userId = c.get("user").id;
+    if (!canAccessRecord(db, userId, "retroItem", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const taskId = v.int(b.taskId, "taskId", 1, 1e9);
-    if (taskId && !db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(taskId)) throw new HttpError(400, "unknown task");
+    if (taskId && !canAccessRecord(db, userId, "task", taskId)) throw new HttpError(400, "unknown task");
     if (!db.prepare("UPDATE retro_items SET task_id = ? WHERE id = ?").run(taskId, id).changes) throw new HttpError(404, "not found");
     const item = mapRetro(db.prepare("SELECT * FROM retro_items WHERE id = ?").get(id) as any);
     emit(c, "retro.upsert", item);
@@ -159,14 +171,15 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
 
   app.post("/retro/:sprintId", async (c) => {
     const sprintId = idParam(c, "sprintId");
-    if (!getSprint(db, sprintId)) throw new HttpError(404, "not found");
+    if (!canAccessRecord(db, c.get("user").id, "sprint", sprintId)) throw new HttpError(404, "not found");
     const b = await body(c);
     if (!["good", "bad", "try"].includes(b.kind)) throw new HttpError(400, "bad kind");
     const text = v.str(b.text, "text", 1000);
     if (!text) throw new HttpError(400, "text required");
+    const sprintRow = db.prepare("SELECT group_id FROM sprints WHERE id = ?").get(sprintId) as { group_id: number | null } | undefined;
     const res = db
-      .prepare("INSERT INTO retro_items (sprint_id, user_id, kind, text) VALUES (?, ?, ?, ?)")
-      .run(sprintId, c.get("user").id, b.kind, text);
+      .prepare("INSERT INTO retro_items (sprint_id, user_id, kind, text, group_id) VALUES (?, ?, ?, ?, ?)")
+      .run(sprintId, c.get("user").id, b.kind, text, sprintRow?.group_id ?? null);
     const item = mapRetro(db.prepare("SELECT * FROM retro_items WHERE id = ?").get(res.lastInsertRowid) as any);
     emit(c, "retro.upsert", item);
     return c.json(item, 201);
@@ -174,6 +187,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
 
   app.delete("/retro/items/:id", (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "retroItem", id)) throw new HttpError(404, "not found");
     db.prepare("DELETE FROM retro_items WHERE id = ?").run(id);
     emit(c, "retro.delete", { id });
     return c.json({ ok: true });

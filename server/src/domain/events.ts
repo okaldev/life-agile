@@ -114,8 +114,33 @@ export function getEventRule(db: DB, id: number): EventRule | null {
   return r ? mapEventRule(r) : null;
 }
 
-export function listEventRules(db: DB): EventRule[] {
-  return (db.prepare(`${RULE_SELECT} WHERE r.deleted_at IS NULL ORDER BY r.id`).all() as Row[]).map(mapEventRule);
+export function listEventRules(
+  db: DB,
+  groupId?: number,
+  sharedForUser?: { userId: number; sharedGroupIds: number[] },
+): EventRule[] {
+  let rows: Row[];
+  if (groupId != null && sharedForUser && sharedForUser.sharedGroupIds.length > 0) {
+    const ph = sharedForUser.sharedGroupIds.map(() => "?").join(",");
+    rows = db
+      .prepare(
+        `${RULE_SELECT}
+         WHERE r.deleted_at IS NULL
+           AND (
+             r.group_id = ? OR r.group_id IS NULL
+             OR (r.group_id IN (${ph}) AND EXISTS (SELECT 1 FROM event_rule_attendees a WHERE a.rule_id = r.id AND a.user_id = ?))
+           )
+         ORDER BY r.id`,
+      )
+      .all(groupId, ...sharedForUser.sharedGroupIds, sharedForUser.userId) as Row[];
+  } else if (groupId != null) {
+    rows = db
+      .prepare(`${RULE_SELECT} WHERE r.deleted_at IS NULL AND (r.group_id = ? OR r.group_id IS NULL) ORDER BY r.id`)
+      .all(groupId) as Row[];
+  } else {
+    rows = db.prepare(`${RULE_SELECT} WHERE r.deleted_at IS NULL ORDER BY r.id`).all() as Row[];
+  }
+  return rows.map(mapEventRule);
 }
 
 function setAttendees(db: DB, table: "calendar_event_attendees" | "event_rule_attendees", id: number, userIds: number[]): void {

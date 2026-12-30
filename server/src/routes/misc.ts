@@ -19,6 +19,7 @@ import {
   mapAvailability,
 } from "../db/repo.ts";
 import { listOrdinaryPresets } from "../domain/events.ts";
+import { canAccessRecord } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, listUserGroups, resolveTargetSync, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster, searchMasters, type MasterKind } from "../domain/masters.ts";
 import { generateOccurrences, syncFutureOccurrences } from "../domain/recurrence.ts";
@@ -273,6 +274,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   });
   app.patch("/categories/:id", async (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "category", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     if ("name" in b) {
       const name = v.str(b.name, "name", 40);
@@ -337,18 +339,21 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   app.get("/recurring", (c) => c.json(visibleRules(db, c.get("groupId"), c.get("user").id)));
   app.post("/recurring", async (c) => {
     const b = await body(c);
+    const userId = c.get("user").id;
     if (!("title" in b) || !("freq" in b)) throw new HttpError(400, "title and freq required");
     const cols = ruleCols(b);
+    if (cols.category_id != null && !canAccessRecord(db, userId, "category", cols.category_id as number))
+      throw new HttpError(400, "categoryId invalid");
     let gid = c.get("groupId");
     if (b.groupId != null) {
       const requested = v.int(b.groupId, "groupId", 1, 1e9, false)!;
-      if (!isGroupMember(db, requested, c.get("user").id)) throw new HttpError(403, "forbidden group");
+      if (!isGroupMember(db, requested, userId)) throw new HttpError(403, "forbidden group");
       gid = requested;
     }
-    cols.created_by = c.get("user").id;
+    cols.created_by = userId;
     cols.group_id = gid;
     cols.master_id = linkOrCreateMaster(db, "recurring", String(cols.title));
-    const assignees = v.ids(b.assigneeIds ?? [c.get("user").id], "assigneeIds");
+    const assignees = v.ids(b.assigneeIds ?? [userId], "assigneeIds");
     if (!assignees.length) throw new HttpError(400, "assigneeIds required");
     const id = tx(db, () => {
       const keys = Object.keys(cols);
@@ -365,9 +370,12 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   });
   app.patch("/recurring/:id", async (c) => {
     const id = idParam(c);
-    if (!getRule(db, id)) throw new HttpError(404, "not found");
+    const userId = c.get("user").id;
+    if (!canAccessRecord(db, userId, "recurringRule", id) || !getRule(db, id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const cols = ruleCols(b);
+    if (cols.category_id != null && !canAccessRecord(db, userId, "category", cols.category_id as number))
+      throw new HttpError(400, "categoryId invalid");
     if (cols.title) cols.master_id = linkOrCreateMaster(db, "recurring", String(cols.title));
     tx(db, () => {
       const keys = Object.keys(cols);
@@ -388,6 +396,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   });
   app.delete("/recurring/:id", (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "recurringRule", id)) throw new HttpError(404, "not found");
     const rule = getRule(db, id);
     if (!rule) throw new HttpError(404, "not found");
     db.prepare("UPDATE recurring_rules SET active = 0, deleted_at = ? WHERE id = ?").run(new Date().toISOString(), id);
@@ -459,6 +468,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   });
   app.patch("/birthdays/:id", async (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "birthday", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const cur = db.prepare("SELECT * FROM birthdays WHERE id = ?").get(id) as Record<string, any> | undefined;
     if (!cur) throw new HttpError(404, "not found");
@@ -469,15 +479,16 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const year = "year" in b ? (b.year == null || b.year === "" ? null : v.int(b.year, "year", 1900, 2100, true)) : cur.year;
     const note = "note" in b ? v.str(b.note ?? "", "note", 200) : cur.note;
     db.prepare("UPDATE birthdays SET name = ?, month = ?, day = ?, year = ?, note = ? WHERE id = ?").run(name, month, day, year, note, id);
-    const list = listBirthdays(db);
+    const list = listBirthdays(db, visibleGroupIdsFor(db, c.get("groupId"), "sync_birthdays"));
     emit(c, "birthdays.changed", list);
     return c.json(list);
   });
   app.delete("/birthdays/:id", (c) => {
     const id = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "birthday", id)) throw new HttpError(404, "not found");
     const res = db.prepare("DELETE FROM birthdays WHERE id = ?").run(id);
     if (!res.changes) throw new HttpError(404, "not found");
-    const list = listBirthdays(db);
+    const list = listBirthdays(db, visibleGroupIdsFor(db, c.get("groupId"), "sync_birthdays"));
     emit(c, "birthdays.changed", list);
     return c.json(list);
   });

@@ -2,6 +2,8 @@
 
 All `/api/*` routes need a session cookie, except `/api/health`. Write calls (`POST`, `PATCH`, `PUT`, `DELETE`) must send an `Origin` equal to `PUBLIC_URL` and may send `X-Client-Id` (used to skip own SSE echoes). Bodies are JSON. Errors: `{error: string}` with 4xx/5xx.
 
+Workspace authorization: explicit non-member `groupId` values (`X-Group-Id` header, `groupId` query, or `body.groupId`) return `403 forbidden group`. ID-based routes and payload references verify workspace access via `server/src/domain/authz.ts` (`canAccessRecord`): direct workspace membership, legacy `group_id IS NULL` rows, or directional `group_sync_rules` (with the same assignee/member/owner privacy filters as list views). Inaccessible records return `404 not found` so existence is not leaked; inaccessible related IDs in create/update payloads return `400` (or `404` for `habitId` on habit logs).
+
 ## Auth
 
 | Method | Path | Notes |
