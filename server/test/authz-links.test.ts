@@ -94,6 +94,11 @@ async function scenario() {
 }
 
 const row = (db: any, sql: string, ...p: unknown[]) => db.prepare(sql).get(...p) as any;
+const taskRow = (db: any, id: number) => ({ ...row(db, "SELECT * FROM tasks WHERE id = ?", id) });
+const assigneesOf = (db: any, id: number) =>
+  (db.prepare("SELECT user_id FROM task_assignees WHERE task_id = ? ORDER BY user_id").all(id) as { user_id: number }[]).map(
+    (r) => r.user_id,
+  );
 
 test("cross-group links by a member of both workspaces are rejected (task sprint/category/epic)", async () => {
   const s = await scenario();
@@ -262,4 +267,176 @@ test("vision image of a foreign workspace returns 404 like a missing image", asy
   assert.equal((await s.call("GET", img.data.url, undefined, s.s3, s.B)).status, 404);
   assert.equal((await s.call("GET", "/api/vision/images/99999", undefined, s.s3, s.B)).status, 404);
   assert.equal((await s.call("GET", img.data.url, undefined, s.s2, s.A)).status, 200);
+});
+
+test("moving a task to a shared workspace checks existing assignees unless assigneeIds is sent", async () => {
+  const s = await scenario();
+  const msg =
+    "Görev taşınamadı: atanan kişilerden biri hedef çalışma alanının üyesi değil. Önce atanan kişileri değiştirin veya taşıma isteğinde hedef alanın üyelerini atayın.";
+  assert.equal(
+    (
+      await s.call(
+        "PATCH",
+        `/api/tasks/${s.taskA.id}`,
+        { assigneeIds: [2], epicId: s.epicA, categoryId: s.catA },
+        s.s1,
+        s.A,
+      )
+    ).status,
+    200,
+  );
+  const before = taskRow(s.db, s.taskA.id);
+  const activityBefore = row(s.db, "SELECT count(*) AS n FROM activity").n;
+
+  // Bob (2) is only in A, so moving to B without assigneeIds fails and writes nothing.
+  const denied = await s.call("PATCH", `/api/tasks/${s.taskA.id}`, { groupId: s.B }, s.s1, s.A);
+  assert.equal(denied.status, 400);
+  assert.equal(denied.data.error, msg);
+  assert.deepEqual(taskRow(s.db, s.taskA.id), before);
+  assert.deepEqual(assigneesOf(s.db, s.taskA.id), [2]);
+  assert.equal(row(s.db, "SELECT count(*) AS n FROM activity").n, activityBefore);
+
+  // Sending target members in assigneeIds makes the same move succeed.
+  const moved = await s.call("PATCH", `/api/tasks/${s.taskA.id}`, { groupId: s.B, assigneeIds: [3] }, s.s1, s.A);
+  assert.equal(moved.status, 200);
+  assert.equal(moved.data.groupId, s.B);
+  assert.deepEqual(moved.data.assigneeIds, [3]);
+  assert.deepEqual(assigneesOf(s.db, s.taskA.id), [3]);
+
+  // A task with no existing assignees also moves without assigneeIds.
+  const tB2 = (await s.call("POST", "/api/tasks", { title: "no assignees", assigneeIds: [1] }, s.s1, s.A)).data;
+  s.db.prepare("DELETE FROM task_assignees WHERE task_id = ?").run(tB2.id);
+  assert.equal((await s.call("PATCH", `/api/tasks/${tB2.id}`, { groupId: s.B }, s.s1, s.A)).status, 200);
+
+  // Moving into Alice's personal workspace with Bob still assigned keeps working.
+  const alicePersonal = (await s.call("GET", "/api/groups", undefined, s.s1)).data.groups.find(
+    (g: any) => g.isPersonal,
+  ).id as number;
+  const bobTask = (await s.call("POST", "/api/tasks", { title: "Bob task", assigneeIds: [2] }, s.s1, s.A)).data;
+  const toPersonal = await s.call("PATCH", `/api/tasks/${bobTask.id}`, { groupId: alicePersonal }, s.s1, s.A);
+  assert.equal(toPersonal.status, 200);
+  assert.equal(toPersonal.data.groupId, alicePersonal);
+  assert.deepEqual(toPersonal.data.assigneeIds, [2]);
+});
+
+test("moving a task with explicit epicId, categoryId or sprintId validates them against the target workspace", async () => {
+  const s = await scenario();
+  // B also has a category named "CatA"; an explicit catA id must still not be remapped to it.
+  const catB = (await s.call("POST", "/api/categories", { name: "CatA", color: "#654321" }, s.s1, s.B)).data.find(
+    (c: any) => c.name === "CatA",
+  ).id as number;
+  assert.notEqual(catB, s.catA);
+
+  assert.equal(
+    (await s.call("PATCH", `/api/tasks/${s.taskA.id}`, { epicId: s.epicA, categoryId: s.catA }, s.s1, s.A)).status,
+    200,
+  );
+  const before = taskRow(s.db, s.taskA.id);
+
+  const expectMove400 = async (extra: Record<string, unknown>, error: string) => {
+    const res = await s.call("PATCH", `/api/tasks/${s.taskA.id}`, { groupId: s.B, ...extra }, s.s1, s.A);
+    assert.equal(res.status, 400, JSON.stringify(extra));
+    assert.equal(res.data.error, error);
+    assert.deepEqual(taskRow(s.db, s.taskA.id), before);
+  };
+
+  await expectMove400({ epicId: s.epicA }, "epicId invalid");
+  await expectMove400({ categoryId: s.catA }, "categoryId invalid");
+  await expectMove400({ sprintId: s.sprintA }, "sprintId invalid");
+
+  // Inaccessible ids (Carol's personal workspace) and nonexistent ids also return 400.
+  const carolPersonal = (await s.call("GET", "/api/groups", undefined, s.s3)).data.groups.find(
+    (g: any) => g.isPersonal,
+  ).id as number;
+  const epicC = (await s.call("POST", "/api/epics", { title: "Carol epic" }, s.s3, carolPersonal)).data.id as number;
+  const catC = (await s.call("POST", "/api/categories", { name: "CarolCat", color: "#123456" }, s.s3, carolPersonal)).data.find(
+    (c: any) => c.name === "CarolCat",
+  ).id as number;
+  assert.equal((await s.call("POST", "/api/planning/start", {}, s.s3, carolPersonal)).status, 200);
+  const sprintC = (await s.call("POST", "/api/planning/finish", {}, s.s3, carolPersonal)).data.id as number;
+
+  await expectMove400({ epicId: epicC }, "epicId invalid");
+  await expectMove400({ categoryId: catC }, "categoryId invalid");
+  await expectMove400({ sprintId: sprintC }, "sprintId invalid");
+  await expectMove400({ epicId: 999999 }, "epicId invalid");
+  await expectMove400({ categoryId: 999999 }, "categoryId invalid");
+  await expectMove400({ sprintId: 999999 }, "sprintId invalid");
+
+  // Explicit refs from B succeed and stay as sent.
+  const ok = await s.call(
+    "PATCH",
+    `/api/tasks/${s.taskA.id}`,
+    { groupId: s.B, epicId: s.epicB, categoryId: catB, sprintId: s.sprintB },
+    s.s1,
+    s.A,
+  );
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.groupId, s.B);
+  assert.equal(ok.data.epicId, s.epicB);
+  assert.equal(ok.data.categoryId, catB);
+  assert.equal(ok.data.sprintId, s.sprintB);
+});
+
+test("moving a task without ref fields clears sprint and epic, maps category by name, and explicit null clears", async () => {
+  const s = await scenario();
+  const catSharedA = (await s.call("POST", "/api/categories", { name: "SharedCat", color: "#123456" }, s.s1, s.A)).data.find(
+    (c: any) => c.name === "SharedCat",
+  ).id as number;
+  const catSharedB = (await s.call("POST", "/api/categories", { name: "SharedCat", color: "#654321" }, s.s1, s.B)).data.find(
+    (c: any) => c.name === "SharedCat",
+  ).id as number;
+
+  const t1 = (
+    await s.call(
+      "POST",
+      "/api/tasks",
+      { title: "map cat", sprintId: s.sprintA, epicId: s.epicA, categoryId: catSharedA },
+      s.s1,
+      s.A,
+    )
+  ).data;
+  const m1 = await s.call("PATCH", `/api/tasks/${t1.id}`, { groupId: s.B }, s.s1, s.A);
+  assert.equal(m1.status, 200);
+  assert.equal(m1.data.groupId, s.B);
+  assert.equal(m1.data.sprintId, null);
+  assert.equal(m1.data.epicId, null);
+  assert.equal(m1.data.categoryId, catSharedB);
+
+  // "CatA" does not exist in B here, so an unsent category clears.
+  const t2 = (
+    await s.call(
+      "POST",
+      "/api/tasks",
+      { title: "clear cat", sprintId: s.sprintA, epicId: s.epicA, categoryId: s.catA },
+      s.s1,
+      s.A,
+    )
+  ).data;
+  const m2 = await s.call("PATCH", `/api/tasks/${t2.id}`, { groupId: s.B }, s.s1, s.A);
+  assert.equal(m2.status, 200);
+  assert.equal(m2.data.sprintId, null);
+  assert.equal(m2.data.epicId, null);
+  assert.equal(m2.data.categoryId, null);
+
+  // Explicit null clears even when a same-name category exists in B.
+  const t3 = (
+    await s.call(
+      "POST",
+      "/api/tasks",
+      { title: "null refs", sprintId: s.sprintA, epicId: s.epicA, categoryId: catSharedA },
+      s.s1,
+      s.A,
+    )
+  ).data;
+  const m3 = await s.call(
+    "PATCH",
+    `/api/tasks/${t3.id}`,
+    { groupId: s.B, sprintId: null, epicId: null, categoryId: null },
+    s.s1,
+    s.A,
+  );
+  assert.equal(m3.status, 200);
+  assert.equal(m3.data.sprintId, null);
+  assert.equal(m3.data.epicId, null);
+  assert.equal(m3.data.categoryId, null);
 });

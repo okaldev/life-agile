@@ -286,17 +286,23 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
       const nextGid = v.int(b.groupId, "groupId", 1, 1e9, false)!;
       if (!isGroupMember(db, nextGid, userId)) throw new HttpError(403, "forbidden group");
       if (nextGid !== prev.groupId) {
+        if (
+          !("assigneeIds" in b) &&
+          !isPersonalGroup(db, nextGid) &&
+          prev.assigneeIds.length > 0 &&
+          !usersInGroup(db, prev.assigneeIds, nextGid)
+        ) {
+          throw new HttpError(
+            400,
+            "Görev taşınamadı: atanan kişilerden biri hedef çalışma alanının üyesi değil. Önce atanan kişileri değiştirin veya taşıma isteğinde hedef alanın üyelerini atayın.",
+          );
+        }
         targetGid = nextGid;
         cols.group_id = nextGid;
+        // Explicit non-null refs stay as sent and are validated by checkTaskRefs below. Unsent refs remap or clear.
         if (!("sprint_id" in cols)) cols.sprint_id = null;
-        if ("category_id" in cols && cols.category_id != null && !canAccessRecord(db, userId, "category", cols.category_id as number))
-          throw new HttpError(400, "categoryId invalid");
-        const catId = ("category_id" in cols ? cols.category_id : prev.categoryId) as number | null;
-        cols.category_id = mapCategoryToGroup(db, catId, nextGid);
-        if ("epic_id" in cols && cols.epic_id != null && !canAccessRecord(db, userId, "epic", cols.epic_id as number))
-          throw new HttpError(400, "epicId invalid");
-        const effEpicId = ("epic_id" in cols ? cols.epic_id : prev.epicId) as number | null;
-        if (effEpicId != null && !sameGroup(db, "epics", effEpicId, nextGid)) cols.epic_id = null;
+        if (!("category_id" in cols)) cols.category_id = mapCategoryToGroup(db, prev.categoryId, nextGid);
+        if (!("epic_id" in cols) && prev.epicId != null && !sameGroup(db, "epics", prev.epicId, nextGid)) cols.epic_id = null;
       }
     }
     checkTaskRefs(db, userId, targetGid, cols);
