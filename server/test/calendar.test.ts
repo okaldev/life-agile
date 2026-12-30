@@ -25,8 +25,18 @@ function setup() {
   return { db, call };
 }
 
+function useSharedWorkspace(db: ReturnType<typeof openDb>): void {
+  // Multi-user assignments require every assigned user to be a member of the workspace.
+  const gid = Number(db.prepare("INSERT INTO groups (name, kind, created_by) VALUES ('Shared', 'shared', 1)").run().lastInsertRowid);
+  for (const u of db.prepare("SELECT id FROM users").all() as { id: number }[]) {
+    db.prepare("INSERT INTO group_members (group_id, user_id, role) VALUES (?, ?, ?)").run(gid, u.id, u.id === 1 ? "owner" : "member");
+    db.prepare("UPDATE users SET active_group_id = ? WHERE id = ?").run(gid, u.id);
+  }
+}
+
 test("repeating events materialize once, series edit and busy hours", async () => {
   const { db, call } = setup();
+  useSharedWorkspace(db);
   const r = await call("POST", "/api/calendar-events", {
     title: "Halı saha",
     kind: "meet",
@@ -240,6 +250,7 @@ test("GET /api/items lists parts, events and habit logs of a range; deletes leav
 
 test("SP for events and habit logs: each attendee and the log's person; split by source; busy hours skip SP events", async () => {
   const { db, call } = setup();
+  useSharedWorkspace(db);
   const s1 = startPlanning(db, "2026-11-11");
   finishPlanning(db);
   const day = s1.startDate;
@@ -301,6 +312,7 @@ test("SP for events and habit logs: each attendee and the log's person; split by
 
 test("sprint report: open tasks, missed and unmarked items, habits, person filter", async () => {
   const { db, call } = setup();
+  useSharedWorkspace(db);
   const s1 = startPlanning(db, "2026-11-11");
   finishPlanning(db);
   const day = s1.startDate;

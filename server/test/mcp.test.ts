@@ -44,6 +44,15 @@ function setup() {
   return { app, db, cfg, ada, ece, adaCookie, eceCookie, api, mcp, callTool };
 }
 
+function useSharedWorkspace(db: ReturnType<typeof openDb>): void {
+  // Multi-user assignments require every assigned user to be a member of the workspace.
+  const gid = Number(db.prepare("INSERT INTO groups (name, kind, created_by) VALUES ('Shared', 'shared', 1)").run().lastInsertRowid);
+  for (const u of db.prepare("SELECT id FROM users").all() as { id: number }[]) {
+    db.prepare("INSERT INTO group_members (group_id, user_id, role) VALUES (?, ?, ?)").run(gid, u.id, u.id === 1 ? "owner" : "member");
+    db.prepare("UPDATE users SET active_group_id = ? WHERE id = ?").run(gid, u.id);
+  }
+}
+
 test("token CRUD stores only hash and isolates users", async () => {
   const { db, api, eceCookie } = setup();
   const created = await api("POST", "/api/me/tokens", { name: "Claude Desktop" });
@@ -391,7 +400,8 @@ test("MCP OAuth 2.1 discovery, DCR, PKCE authorize, token exchange, and revocati
 });
 
 test("MCP read tools default to the authenticated user and support userId/allUsers", async () => {
-  const { ada, ece, api, callTool } = setup();
+  const { db, ada, ece, api, callTool } = setup();
+  useSharedWorkspace(db);
   const { token } = (await (await api("POST", "/api/me/tokens", { name: "Gemini" })).json()) as { token: string };
 
   const d = "2026-12-19";

@@ -15,12 +15,15 @@ const DEFAULT_COLOR = "#6366f1";
 export function listEpicSummaries(db: DB, groupId?: number): EpicSummary[] {
   const rows = db
     .prepare(
-      `SELECT epic_id,
+      `SELECT t.epic_id,
          count(*) AS task_count,
-         sum(status = 'done') AS done_count,
-         coalesce(sum(points), 0) AS total_sp,
-         coalesce(sum(CASE WHEN status = 'done' THEN points END), 0) AS done_sp
-       FROM tasks WHERE epic_id IS NOT NULL AND cancelled_at IS NULL GROUP BY epic_id`,
+         sum(t.status = 'done') AS done_count,
+         coalesce(sum(t.points), 0) AS total_sp,
+         coalesce(sum(CASE WHEN t.status = 'done' THEN t.points END), 0) AS done_sp
+       FROM tasks t JOIN epics e ON e.id = t.epic_id
+       WHERE t.epic_id IS NOT NULL AND t.cancelled_at IS NULL
+         AND (t.group_id = e.group_id OR t.group_id IS NULL OR e.group_id IS NULL)
+       GROUP BY t.epic_id`,
     )
     .all() as { epic_id: number; task_count: number; done_count: number; total_sp: number; done_sp: number }[];
   const byId = new Map(rows.map((r) => [r.epic_id, r]));

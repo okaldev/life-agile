@@ -269,7 +269,7 @@ test("vision image of a foreign workspace returns 404 like a missing image", asy
   assert.equal((await s.call("GET", img.data.url, undefined, s.s2, s.A)).status, 200);
 });
 
-test("moving a task to a shared workspace checks existing assignees unless assigneeIds is sent", async () => {
+test("moving a task to another workspace checks existing assignees unless assigneeIds is sent", async () => {
   const s = await scenario();
   const msg =
     "Görev taşınamadı: atanan kişilerden biri hedef çalışma alanının üyesi değil. Önce atanan kişileri değiştirin veya taşıma isteğinde hedef alanın üyelerini atayın.";
@@ -308,15 +308,18 @@ test("moving a task to a shared workspace checks existing assignees unless assig
   s.db.prepare("DELETE FROM task_assignees WHERE task_id = ?").run(tB2.id);
   assert.equal((await s.call("PATCH", `/api/tasks/${tB2.id}`, { groupId: s.B }, s.s1, s.A)).status, 200);
 
-  // Moving into Alice's personal workspace with Bob still assigned keeps working.
+  // Moving into Alice's personal workspace with Bob still assigned is also rejected.
   const alicePersonal = (await s.call("GET", "/api/groups", undefined, s.s1)).data.groups.find(
     (g: any) => g.isPersonal,
   ).id as number;
   const bobTask = (await s.call("POST", "/api/tasks", { title: "Bob task", assigneeIds: [2] }, s.s1, s.A)).data;
   const toPersonal = await s.call("PATCH", `/api/tasks/${bobTask.id}`, { groupId: alicePersonal }, s.s1, s.A);
-  assert.equal(toPersonal.status, 200);
-  assert.equal(toPersonal.data.groupId, alicePersonal);
-  assert.deepEqual(toPersonal.data.assigneeIds, [2]);
+  assert.equal(toPersonal.status, 400);
+  assert.equal(row(s.db, "SELECT group_id FROM tasks WHERE id = ?", bobTask.id).group_id, s.A);
+  assert.deepEqual(assigneesOf(s.db, bobTask.id), [2]);
+  const reassigned = await s.call("PATCH", "/api/tasks/" + bobTask.id, { groupId: alicePersonal, assigneeIds: [1] }, s.s1, s.A);
+  assert.equal(reassigned.status, 200);
+  assert.deepEqual(reassigned.data.assigneeIds, [1]);
 });
 
 test("moving a task with explicit epicId, categoryId or sprintId validates them against the target workspace", async () => {
@@ -439,4 +442,154 @@ test("moving a task without ref fields clears sprint and epic, maps category by 
   assert.equal(m3.data.sprintId, null);
   assert.equal(m3.data.epicId, null);
   assert.equal(m3.data.categoryId, null);
+});
+
+test("legacy cross-group tasks survive B's planning start, cancel and finish, and epic counts ignore foreign links", async () => {
+  const s = await scenario();
+  const { call, db, s1, A, B, sprintA, sprintB, epicB, taskA } = s;
+
+  const ruleA = (await call("POST", "/api/recurring", { title: "A rule", freq: "daily" }, s1, A)).data.id as number;
+  const ruleB = (await call("POST", "/api/recurring", { title: "B rule", freq: "daily" }, s1, B)).data.id as number;
+  const recA = (await call("POST", "/api/tasks", { title: "A recurring legacy", groupId: A }, s1, A)).data;
+  const legacyNull = (await call("POST", "/api/tasks", { title: "legacy NULL", groupId: A }, s1, A)).data;
+  const bOpen = (await call("POST", "/api/tasks", { title: "B open", sprintId: sprintB }, s1, B)).data;
+  const bRec = (await call("POST", "/api/tasks", { title: "B recurring", sprintId: sprintB }, s1, B)).data;
+
+  // Legacy rows written before the fix: A's tasks point to B's active sprint and B's epic.
+  db.prepare("UPDATE tasks SET sprint_id = ?, recurring_rule_id = ?, occurrence_date = NULL WHERE id = ?").run(
+    sprintB,
+    ruleA,
+    recA.id,
+  );
+  db.prepare("UPDATE tasks SET sprint_id = ?, epic_id = ?, carried_from_sprint_id = NULL WHERE id = ?").run(
+    sprintB,
+    epicB,
+    taskA.id,
+  );
+  db.prepare("UPDATE tasks SET sprint_id = ?, group_id = NULL WHERE id = ?").run(sprintB, legacyNull.id);
+  assert.equal((await call("PATCH", `/api/tasks/${bOpen.id}`, { epicId: epicB }, s1, B)).status, 200);
+  db.prepare("UPDATE tasks SET recurring_rule_id = ?, occurrence_date = NULL WHERE id = ?").run(ruleB, bRec.id);
+  const aItem = Number(
+    db.prepare("INSERT INTO calendar_items (type, date, status) VALUES ('part', '2026-12-28', 'planned')").run().lastInsertRowid,
+  );
+  db.prepare("INSERT INTO task_blocks (task_id, item_id) VALUES (?, ?)").run(recA.id, aItem);
+  const bItem = Number(
+    db.prepare("INSERT INTO calendar_items (type, date, status) VALUES ('part', '2026-12-28', 'planned')").run().lastInsertRowid,
+  );
+  db.prepare("INSERT INTO task_blocks (task_id, item_id) VALUES (?, ?)").run(bRec.id, bItem);
+
+  // Epic counts ignore the legacy cross-group link but count B's own task.
+  const epicsBefore = await call("GET", "/api/epics", undefined, s1, B);
+  assert.equal(epicsBefore.status, 200);
+  assert.equal(epicsBefore.data.find((e: any) => e.id === epicB).taskCount, 1);
+
+  // --- Cycle 1: start, grooming, cancel ---
+  assert.equal((await call("POST", "/api/planning/start", {}, s1, B)).status, 200);
+  const planned1 = row(db, "SELECT id FROM sprints WHERE status = 'planned' AND group_id = ?", B).id as number;
+  const foreignRestore = (await call("POST", "/api/tasks", { title: "A in planned B", groupId: A }, s1, A)).data;
+  const foreignBacklog = (await call("POST", "/api/tasks", { title: "A orphan in planned B", groupId: A }, s1, A)).data;
+  db.prepare("UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = ? WHERE id = ?").run(
+    planned1,
+    sprintA,
+    foreignRestore.id,
+  );
+  db.prepare("UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = ? WHERE id = ?").run(
+    planned1,
+    planned1,
+    foreignBacklog.id,
+  );
+  db.prepare("UPDATE tasks SET carried_from_sprint_id = ? WHERE id = ?").run(planned1, taskA.id);
+
+  assert.equal((await call("POST", "/api/planning/step", { step: "grooming" }, s1, B)).status, 200);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", taskA.id).sprint_id, sprintB);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", recA.id).sprint_id, sprintB);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", bOpen.id).sprint_id, planned1);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", legacyNull.id).sprint_id, planned1);
+
+  assert.equal((await call("POST", "/api/planning/cancel", {}, s1, B)).status, 200);
+  assert.equal(row(db, "SELECT 1 FROM sprints WHERE id = ?", planned1), undefined);
+  assert.deepEqual(
+    { ...row(db, "SELECT title, group_id, recurring_rule_id, sprint_id, missed_at FROM tasks WHERE id = ?", recA.id) },
+    { title: "A recurring legacy", group_id: A, recurring_rule_id: ruleA, sprint_id: sprintB, missed_at: null },
+  );
+  assert.equal(row(db, "SELECT sprint_id, missed_at FROM tasks WHERE id = ?", taskA.id).sprint_id, sprintB);
+  assert.equal(row(db, "SELECT carried_from_sprint_id FROM tasks WHERE id = ?", taskA.id).carried_from_sprint_id, null);
+  assert.equal(row(db, "SELECT status FROM calendar_items WHERE id = ?", aItem).status, "planned");
+  // B's own and legacy NULL tasks return to their origin sprint.
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", bOpen.id).sprint_id, sprintB);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", legacyNull.id).sprint_id, sprintB);
+  // Foreign dangling references are resolved without rewriting task content.
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", foreignRestore.id).sprint_id, sprintA);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", foreignBacklog.id).sprint_id, null);
+  assert.equal(row(db, "SELECT carried_from_sprint_id FROM tasks WHERE id = ?", foreignBacklog.id).carried_from_sprint_id, null);
+
+  // --- Cycle 2: start, grooming, finish ---
+  assert.equal((await call("POST", "/api/planning/start", {}, s1, B)).status, 200);
+  const planned2 = row(db, "SELECT id FROM sprints WHERE status = 'planned' AND group_id = ?", B).id as number;
+  assert.equal((await call("POST", "/api/planning/step", { step: "grooming" }, s1, B)).status, 200);
+  const bLate = (await call("POST", "/api/tasks", { title: "B late", sprintId: sprintB }, s1, B)).data;
+  const fin = await call("POST", "/api/planning/finish", {}, s1, B);
+  assert.equal(fin.status, 200);
+  assert.equal(fin.data.id, planned2);
+  // Foreign A tasks stay in the closed B sprint, untouched and not marked missed.
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", taskA.id).sprint_id, sprintB);
+  assert.equal(row(db, "SELECT sprint_id, missed_at FROM tasks WHERE id = ?", recA.id).sprint_id, sprintB);
+  assert.equal(row(db, "SELECT missed_at FROM tasks WHERE id = ?", recA.id).missed_at, null);
+  assert.equal(row(db, "SELECT status FROM calendar_items WHERE id = ?", aItem).status, "planned");
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", legacyNull.id).sprint_id, planned2);
+  // B's own tasks still follow the normal finish rules.
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", bOpen.id).sprint_id, planned2);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", bLate.id).sprint_id, null);
+  assert.ok(row(db, "SELECT missed_at FROM tasks WHERE id = ?", bRec.id).missed_at);
+  assert.equal(row(db, "SELECT status FROM calendar_items WHERE id = ?", bItem).status, "missed");
+});
+
+
+test("personal workspace requires members for users; legacy non-member users do not block unrelated edits", async () => {
+  const s = await scenario();
+  const { call, db, s1 } = s;
+  const P = (await call("GET", "/api/groups", undefined, s1)).data.groups.find((g: any) => g.isPersonal).id as number;
+
+  assert.equal((await call("POST", "/api/tasks", { title: "x", assigneeIds: [1, 2] }, s1, P)).status, 400);
+  assert.equal((await call("POST", "/api/calendar-events", { title: "x", date: "2026-12-01", attendeeIds: [2] }, s1, P)).status, 400);
+  assert.equal((await call("POST", "/api/recurring", { title: "x", freq: "daily", assigneeIds: [2] }, s1, P)).status, 400);
+  assert.equal((await call("POST", "/api/habits", { name: "x", memberIds: [2] }, s1, P)).status, 400);
+
+  const task = (await call("POST", "/api/tasks", { title: "legacy", assigneeIds: [1] }, s1, P)).data;
+  const event = (await call("POST", "/api/calendar-events", { title: "legacy", date: "2026-12-01", attendeeIds: [1] }, s1, P)).data[0];
+  const series = await call("POST", "/api/calendar-events", { title: "series", date: "2026-12-01", attendeeIds: [1], repeat: { freq: "daily" } }, s1, P);
+  const eventRule = row(db, "SELECT rule_id FROM calendar_events WHERE id = ?", series.data[0].id).rule_id;
+  const rec = (await call("POST", "/api/recurring", { title: "legacy", freq: "daily", assigneeIds: [1] }, s1, P)).data;
+  const habit = (await call("POST", "/api/habits", { name: "legacy" }, s1, P)).data;
+  const log = (await call("POST", "/api/habit-logs", { habitId: habit.id, date: "2026-12-01" }, s1, P)).data;
+
+  // Simulate legacy data where Bob was assigned although he is not a member.
+  db.prepare("INSERT INTO task_assignees (task_id, user_id) VALUES (?, 2)").run(task.id);
+  db.prepare("INSERT INTO calendar_event_attendees (event_id, user_id) VALUES (?, 2)").run(event.id);
+  db.prepare("INSERT INTO event_rule_attendees (rule_id, user_id) VALUES (?, 2)").run(eventRule);
+  db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, 2)").run(rec.id);
+  db.prepare("INSERT INTO habit_members (habit_id, user_id, target_period, target_count, joined_date) VALUES (?, 2, 'day', 0, '2026-12-01')").run(habit.id);
+  db.prepare("UPDATE habit_logs SET user_id = 2 WHERE id = ?").run(log.id);
+
+  const edited = await call("PATCH", "/api/tasks/" + task.id, { title: "edited", status: "in_progress" }, s1, P);
+  assert.equal(edited.status, 200);
+  assert.equal(edited.data.title, "edited");
+  assert.deepEqual(assigneesOf(db, task.id), [1, 2]);
+  assert.equal((await call("PATCH", "/api/calendar-events/" + event.id, { title: "edited" }, s1, P)).status, 200);
+  assert.equal((await call("PATCH", "/api/event-rules/" + eventRule, { title: "edited" }, s1, P)).status, 200);
+  assert.equal((await call("PATCH", "/api/recurring/" + rec.id, { title: "edited" }, s1, P)).status, 200);
+  assert.equal((await call("PATCH", "/api/habits/" + habit.id, { name: "edited" }, s1, P)).status, 200);
+  assert.equal((await call("PATCH", "/api/habit-logs/" + log.id, { note: "edited" }, s1, P)).status, 200);
+
+  assert.equal((await call("PATCH", "/api/tasks/" + task.id, { assigneeIds: [1, 2] }, s1, P)).status, 400);
+  assert.equal((await call("PATCH", "/api/calendar-events/" + event.id, { attendeeIds: [1, 2] }, s1, P)).status, 400);
+  assert.equal((await call("PATCH", "/api/event-rules/" + eventRule, { attendeeIds: [1, 2] }, s1, P)).status, 400);
+  assert.equal((await call("PATCH", "/api/recurring/" + rec.id, { assigneeIds: [1, 2] }, s1, P)).status, 400);
+  assert.equal((await call("PUT", "/api/habits/" + habit.id + "/member", { userId: 2 }, s1, P)).status, 400);
+  assert.equal((await call("POST", "/api/habit-logs", { habitId: habit.id, date: "2026-12-02", userId: 2 }, s1, P)).status, 400);
+
+  assert.equal((await call("PATCH", "/api/tasks/" + task.id, { groupId: s.B }, s1, P)).status, 400);
+  assert.equal(row(db, "SELECT group_id FROM tasks WHERE id = ?", task.id).group_id, P);
+  assert.equal((await call("PATCH", "/api/tasks/" + task.id, { assigneeIds: [1] }, s1, P)).status, 200);
+  assert.deepEqual(assigneesOf(db, task.id), [1]);
 });

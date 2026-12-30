@@ -288,7 +288,6 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
       if (nextGid !== prev.groupId) {
         if (
           !("assigneeIds" in b) &&
-          !isPersonalGroup(db, nextGid) &&
           prev.assigneeIds.length > 0 &&
           !usersInGroup(db, prev.assigneeIds, nextGid)
         ) {

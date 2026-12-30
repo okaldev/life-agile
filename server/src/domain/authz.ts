@@ -52,20 +52,12 @@ export function sameGroup(
 
 /**
  * Returns true when every user in `ids` exists and (when `groupId != null`) is a member of `groupId`.
- * For a personal workspace (single member), any existing user is allowed, as before.
  */
 export function usersInGroup(db: DB, ids: number[], groupId: number | null | undefined): boolean {
   if (ids.length === 0) return true;
   const unique = [...new Set(ids)];
   const ph = unique.map(() => "?").join(",");
   if (groupId == null) {
-    const row = db.prepare(`SELECT count(*) AS n FROM users WHERE id IN (${ph})`).get(...unique) as { n: number };
-    return row.n === unique.length;
-  }
-  // A Personal workspace has one member, but the app lets its owner assign other people there
-  // (for example the partner). Only check that those users exist.
-  const personal = db.prepare("SELECT is_personal FROM groups WHERE id = ?").get(groupId) as { is_personal: number } | undefined;
-  if (personal?.is_personal === 1) {
     const row = db.prepare(`SELECT count(*) AS n FROM users WHERE id IN (${ph})`).get(...unique) as { n: number };
     return row.n === unique.length;
   }

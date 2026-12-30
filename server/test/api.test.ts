@@ -14,6 +14,15 @@ function setup(env: Record<string, string> = {}) {
   return { app, db, cookie };
 }
 
+function useSharedWorkspace(db: ReturnType<typeof openDb>): void {
+  // Multi-user assignments require every assigned user to be a member of the workspace.
+  const gid = Number(db.prepare("INSERT INTO groups (name, kind, created_by) VALUES ('Shared', 'shared', 1)").run().lastInsertRowid);
+  for (const u of db.prepare("SELECT id FROM users").all() as { id: number }[]) {
+    db.prepare("INSERT INTO group_members (group_id, user_id, role) VALUES (?, ?, ?)").run(gid, u.id, u.id === 1 ? "owner" : "member");
+    db.prepare("UPDATE users SET active_group_id = ? WHERE id = ?").run(gid, u.id);
+  }
+}
+
 test("api requires a session", async () => {
   const { app } = setup();
   assert.equal((await app.request("/api/bootstrap")).status, 401);
@@ -41,7 +50,8 @@ test("production write calls need the right origin", async () => {
 });
 
 test("task validation and shared assignees", async () => {
-  const { app, cookie } = setup();
+  const { db, app, cookie } = setup();
+  useSharedWorkspace(db);
   const post = (body: unknown) =>
     app.request("/api/tasks", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) });
   assert.equal((await post({ title: "X", sp: 7, assigneeIds: [1] })).status, 400);
@@ -82,7 +92,8 @@ test("profile photo: upload, serve, limits, fallback to Google photo", async () 
 });
 
 test("task history records field changes, parts and checklist; new tasks get low priority", async () => {
-  const { app, cookie } = setup();
+  const { db, app, cookie } = setup();
+  useSharedWorkspace(db);
   const call = async (method: string, path: string, body?: unknown) => {
     const r = await app.request(path, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     return (await r.json()) as any;
@@ -105,7 +116,8 @@ test("task history records field changes, parts and checklist; new tasks get low
 });
 
 test("multi-day events and task parts: end date, no times, overlap listing, limits", async () => {
-  const { app, cookie } = setup();
+  const { db, app, cookie } = setup();
+  useSharedWorkspace(db);
   const call = async (method: string, path: string, body?: unknown) => {
     const r = await app.request(path, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, data: (await r.json()) as any };
@@ -165,7 +177,8 @@ test("epics: create, link tasks, counts, task list, delete keeps the tasks", asy
 });
 
 test("bad habits: create, log on the calendar, stats, archive", async () => {
-  const { app, cookie } = setup();
+  const { db, app, cookie } = setup();
+  useSharedWorkspace(db);
   const call = (method: string, path: string, body?: unknown) =>
     app.request(path, { method, headers: { cookie, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   assert.equal((await call("POST", "/api/habits", { name: "" })).status, 400);

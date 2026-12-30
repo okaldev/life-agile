@@ -16,6 +16,16 @@ function sprintGroupId(db: DB, sprintId: number): number | undefined {
   return r?.group_id ?? undefined;
 }
 
+/**
+ * SQL boolean: task group `col` matches the group of sprint `sprintRef`.
+ * Legacy rows with NULL group on either side stay compatible.
+ */
+function matchesSprintGroup(col: string, sprintRef: number | string): string {
+  const ref = typeof sprintRef === "number" ? String(Number(sprintRef)) : sprintRef;
+  return "(" + col + " IS NULL OR EXISTS (SELECT 1 FROM sprints scope_sprint WHERE scope_sprint.id = " + ref +
+    " AND (scope_sprint.group_id IS NULL OR scope_sprint.group_id = " + col + ")))";
+}
+
 /** Starts a planning session, or returns the open one. A scheduled plan opens again for editing (start step). */
 export function startPlanning(db: DB, todayDate = today(), groupId?: number): Sprint {
   const open = getSprintByStatus(db, "planned", groupId);
@@ -57,16 +67,20 @@ export function enterGrooming(db: DB, plannedId: number, groupId?: number): void
   const active = getSprintByStatus(db, "active", gid);
   tx(db, () => {
     if (active) {
+      const from = matchesSprintGroup("tasks.group_id", "tasks.sprint_id");
+      const to = matchesSprintGroup("tasks.group_id", "?");
       db.prepare(
         `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = ?, unplanned_at = NULL, updated_at = ?
-         WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL`,
-      ).run(plannedId, active.id, nowIso(), active.id);
+         WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL
+           AND ${from} AND ${to}`,
+      ).run(plannedId, active.id, nowIso(), active.id, plannedId);
       // Open recurring occurrences dated in the new week belong to the new sprint.
       // carried_from_sprint_id lets cancelPlanning move them back; they do not count as carry-over.
       db.prepare(
         `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = ?, unplanned_at = NULL, updated_at = ?
-         WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NOT NULL AND occurrence_date >= ?`,
-      ).run(plannedId, active.id, nowIso(), active.id, planned.startDate);
+         WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NOT NULL AND occurrence_date >= ?
+           AND ${from} AND ${to}`,
+      ).run(plannedId, active.id, nowIso(), active.id, planned.startDate, plannedId);
     }
     generateOccurrences(db, plannedId);
     db.prepare("UPDATE sprints SET groomed_at = ? WHERE id = ?").run(nowIso(), plannedId);
@@ -90,20 +104,34 @@ export function cancelPlanning(db: DB, groupId?: number): void {
   if (!planned) return;
   const active = getSprintByStatus(db, "active", groupId);
   tx(db, () => {
+    const own = matchesSprintGroup("tasks.group_id", "tasks.sprint_id");
     if (active) {
       db.prepare(
         `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = NULL, updated_at = ?
-         WHERE sprint_id = ? AND carried_from_sprint_id = ?`,
+         WHERE sprint_id = ? AND carried_from_sprint_id = ? AND ${own}`,
       ).run(active.id, nowIso(), planned.id, active.id);
     }
-    db.prepare("DELETE FROM tasks WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status = 'todo'").run(
-      planned.id,
-    );
+    db.prepare(
+      `DELETE FROM tasks WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status = 'todo' AND ${own}`,
+    ).run(planned.id);
     db.prepare(
       `UPDATE tasks SET sprint_id = NULL,
          backlog_rank = (SELECT coalesce(max(backlog_rank), 0) + 1 FROM tasks WHERE sprint_id IS NULL), updated_at = ?
-       WHERE sprint_id = ?`,
+       WHERE sprint_id = ? AND ${own}`,
     ).run(nowIso(), planned.id);
+    // The planned sprint is deleted below. Foreign tasks cannot keep a reference to it (strict FK),
+    // so detach only those references: restore their own source sprint or put them in their backlog.
+    db.prepare(
+      `UPDATE tasks SET sprint_id = CASE
+         WHEN carried_from_sprint_id IS NOT NULL AND carried_from_sprint_id != ?
+           AND EXISTS (SELECT 1 FROM sprints src WHERE src.id = tasks.carried_from_sprint_id
+                       AND (src.group_id IS NULL OR src.group_id = tasks.group_id))
+           THEN carried_from_sprint_id
+         ELSE NULL
+       END
+       WHERE sprint_id = ?`,
+    ).run(planned.id, planned.id);
+    db.prepare("UPDATE tasks SET carried_from_sprint_id = NULL WHERE carried_from_sprint_id = ?").run(planned.id);
     db.prepare("DELETE FROM retro_items WHERE sprint_id = ?").run(planned.id);
     db.prepare("DELETE FROM sprints WHERE id = ?").run(planned.id);
   });
@@ -114,9 +142,9 @@ export function doneSpByUser(db: DB, sprintId: number): Map<number, number> {
   const rows = db
     .prepare(
       `SELECT a.user_id, sum(t.points) AS sp FROM tasks t JOIN task_assignees a ON a.task_id = t.id
-       WHERE t.sprint_id = ? AND (t.group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR t.group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND t.status = 'done' GROUP BY a.user_id`,
+       WHERE t.sprint_id = ? AND ${matchesSprintGroup("t.group_id", "?")} AND t.status = 'done' GROUP BY a.user_id`,
     )
-    .all(sprintId, sprintId, sprintId) as { user_id: number; sp: number | null }[];
+    .all(sprintId, sprintId) as { user_id: number; sp: number | null }[];
   const done = new Map(rows.map((r) => [r.user_id, r.sp ?? 0]));
   const s = db.prepare("SELECT start_date, end_date, group_id FROM sprints WHERE id = ?").get(sprintId) as { start_date: string; end_date: string; group_id: number | null };
   for (const r of itemSpByUser(db, s.start_date, s.end_date, s.group_id ?? undefined)) done.set(r.user_id, (done.get(r.user_id) ?? 0) + r.done);
@@ -251,17 +279,20 @@ export function finishPlanning(db: DB, groupId?: number): Sprint {
   tx(db, () => {
     enterGrooming(db, planned.id, gid);
     if (active) {
+      const own = matchesSprintGroup("tasks.group_id", "tasks.sprint_id");
       // Carried tasks finished before the start belong to the old sprint (planned early, done in the old week).
       db.prepare(
         `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = NULL, updated_at = ?
-         WHERE sprint_id = ? AND carried_from_sprint_id = ? AND status = 'done' AND recurring_rule_id IS NULL`,
-      ).run(active.id, nowIso(), planned.id, active.id);
+         WHERE sprint_id = ? AND carried_from_sprint_id = ? AND status = 'done' AND recurring_rule_id IS NULL
+           AND ${own} AND ${matchesSprintGroup("tasks.group_id", "?")}`,
+      ).run(active.id, nowIso(), planned.id, active.id, active.id);
       // A scheduled plan: open tasks added to the old sprint after grooming carry over too.
       if (planned.scheduledAt)
         db.prepare(
           `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = ?, unplanned_at = NULL, updated_at = ?
-           WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL`,
-        ).run(planned.id, active.id, nowIso(), active.id);
+           WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL
+             AND ${own} AND ${matchesSprintGroup("tasks.group_id", "?")}`,
+        ).run(planned.id, active.id, nowIso(), active.id, planned.id);
       const done = doneSpByUser(db, active.id);
       for (const m of active.members)
         db.prepare("UPDATE sprint_members SET done_sp_snapshot = ? WHERE sprint_id = ? AND user_id = ?").run(
@@ -274,17 +305,19 @@ export function finishPlanning(db: DB, groupId?: number): Sprint {
       db.prepare(
         `UPDATE calendar_items SET status = 'missed', updated_at = ?
          WHERE status = 'planned' AND id IN (SELECT b.item_id FROM task_blocks b WHERE b.task_id IN (
-           SELECT id FROM tasks WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status != 'done' AND cancelled_at IS NULL))`,
+           SELECT id FROM tasks WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status != 'done' AND cancelled_at IS NULL
+             AND ${own}))`,
       ).run(now, active.id);
       db.prepare(
         `UPDATE tasks SET missed_at = ?
-         WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status != 'done' AND cancelled_at IS NULL AND missed_at IS NULL`,
+         WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status != 'done' AND cancelled_at IS NULL AND missed_at IS NULL
+           AND ${own}`,
       ).run(now, active.id);
       // Tasks created after grooming and still open go back to the backlog.
       db.prepare(
         `UPDATE tasks SET sprint_id = NULL,
            backlog_rank = (SELECT coalesce(max(backlog_rank), 0) + 1 FROM tasks WHERE sprint_id IS NULL), updated_at = ?
-         WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL`,
+         WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL AND ${own}`,
       ).run(nowIso(), active.id);
       db.prepare("UPDATE sprints SET status = 'closed', closed_at = ? WHERE id = ?").run(nowIso(), active.id);
     }
@@ -320,9 +353,9 @@ export function sprintStats(db: DB, sprint: Sprint, userId?: number | null): Spr
   const tasks = db
     .prepare(
       `SELECT id, points AS sp, status, carried_from_sprint_id, recurring_rule_id, unplanned_at FROM tasks
-       WHERE sprint_id = ? AND (group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND cancelled_at IS NULL${assignedTo("tasks.id", userId)}`,
+       WHERE sprint_id = ? AND ${matchesSprintGroup("group_id", "?")} AND cancelled_at IS NULL${assignedTo("tasks.id", userId)}`,
     )
-    .all(sprint.id, sprint.id, sprint.id) as {
+    .all(sprint.id, sprint.id) as {
     id: number;
     sp: number | null;
     status: string;
@@ -336,9 +369,9 @@ export function sprintStats(db: DB, sprint: Sprint, userId?: number | null): Spr
          sum(coalesce(t.points, 0)) AS planned,
          sum(CASE WHEN t.status = 'done' THEN coalesce(t.points, 0) ELSE 0 END) AS done
        FROM tasks t JOIN task_assignees a ON a.task_id = t.id
-       WHERE t.sprint_id = ? AND (t.group_id IS (SELECT group_id FROM sprints WHERE id = ?) OR t.group_id IS NULL OR (SELECT group_id FROM sprints WHERE id = ?) IS NULL) AND t.cancelled_at IS NULL GROUP BY a.user_id`,
+       WHERE t.sprint_id = ? AND ${matchesSprintGroup("t.group_id", "?")} AND t.cancelled_at IS NULL GROUP BY a.user_id`,
     )
-    .all(sprint.id, sprint.id, sprint.id) as { user_id: number; planned: number; done: number }[];
+    .all(sprint.id, sprint.id) as { user_id: number; planned: number; done: number }[];
   const gid = sprintGroupId(db, sprint.id);
   const perMap = new Map(per.map((p) => [p.user_id, p]));
   const items = itemSpByUser(db, sprint.startDate, sprint.endDate, gid);
