@@ -59,12 +59,12 @@ Life Agile supports two authentication methods for `/mcp`:
 
 When you add or change a user-facing HTTP route, entity field, or workspace/user scoping rule, update `server/src/mcp/tools.ts`, the internal MCP router in `server/src/app.ts`, `server/test/mcp.test.ts`, and this page in the same commit.
 
-## Tools (46)
+## Tools (48)
 
 | Group | Tools |
 |---|---|
 | Workspaces, Overview & Today | `list_workspaces`, `get_overview`, `get_today` |
-| Tasks & Backlog | `list_tasks`, `get_task`, `create_task`, `update_task`, `suggest_task_metadata`, `add_task_block`, `update_task_block`, `add_checklist_item`, `update_checklist_item`, `add_task_comment` |
+| Tasks & Backlog | `list_tasks`, `get_task`, `create_task`, `update_task`, `suggest_task_metadata`, `add_task_block`, `update_task_block`, `add_checklist_item`, `update_checklist_item`, `add_task_comment`, `list_comments`, `update_task_comment` |
 | Calendar, Availability, Birthdays & Presets | `list_calendar_items`, `create_calendar_event`, `update_calendar_event`, `set_availability`, `list_ordinary_presets`, `list_birthdays`, `create_birthday`, `update_birthday` |
 | Habits | `list_habits`, `create_habit`, `update_habit`, `set_habit_member`, `get_habit_stats`, `log_habit`, `update_habit_log` |
 | Sprints, Epics, Retro & Metrics | `list_sprints`, `get_sprint_report`, `get_metrics`, `list_retro_items`, `add_retro_item`, `list_epics`, `create_epic`, `update_epic` |

@@ -7,6 +7,7 @@ import { migration32 } from "./migration32.ts";
 import { migration33 } from "./migration33.ts";
 import { migration35 } from "./migration35.ts";
 import { migration36 } from "./migration36.ts";
+import { migration39 } from "./migration39.ts";
 
 export type Migration = string | ((db: DatabaseSync) => void);
 
@@ -663,4 +664,6 @@ export const MIGRATIONS: Migration[] = [
   SET group_id = (SELECT group_id FROM event_rules WHERE id = calendar_events.rule_id)
   WHERE group_id IS NULL AND rule_id IS NOT NULL;
   `,
+  // 39: nullable edited_at column on comments.
+  migration39,
 ];

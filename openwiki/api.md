@@ -62,7 +62,9 @@ Workspace authorization: explicit non-member `groupId` values (`X-Group-Id` head
 | DELETE | `/api/blocks/:id` | Removes a part |
 | POST | `/api/tasks/:id/checklist` | `{text}` |
 | PATCH/DELETE | `/api/checklist/:id` | `{text?, done?}` |
+| GET | `/api/tasks/:id/comments?limit=&offset=` | Paginated task comments in chronological order (`items`, `total`, `limit`, `offset`, `hasMore`) with `authorName`, `editedAt`, and `edited` |
 | POST | `/api/tasks/:id/comments` | `{body}` |
+| PATCH | `/api/comments/:id` | `{body}`. Own comments only (403 otherwise). Sets `editedAt`, writes `comment.edit` to task history and activity feed |
 | DELETE | `/api/comments/:id` | Own comments only. Writes `comment.remove` to the task history and the activity feed |
 
 ## Epics

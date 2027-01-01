@@ -149,7 +149,7 @@ v2 also adds `tasks.progress_manual` (0–100 or NULL) and `tasks.missed_at`. Si
 `id`, `title`, `note`, `kind`, `freq`, `weekdays_mask`, `start_time`, `end_time`, `start_date`, `active`, `deleted_at`, `created_by`, `created_at`.
 
 ### task_history (v5)
-`id`, `task_id` (cascade delete), `user_id`, `field`, `old_value`, `new_value` (JSON), `created_at`. One row per change: task fields (title, status, sp, priority, categoryId, sprintId, dueDate, assigneeIds, progressManual, unplannedAt, missedAt; description only as "changed"), `created`, `part.add/remove/move/status`, `checklist.add/done`, `comment`, `comment.remove`. Code: `server/src/domain/history.ts`.
+`id`, `task_id` (cascade delete), `user_id`, `field`, `old_value`, `new_value` (JSON), `created_at`. One row per change: task fields (title, status, sp, priority, categoryId, sprintId, dueDate, assigneeIds, progressManual, unplannedAt, missedAt; description only as "changed"), `created`, `part.add/remove/move/status`, `checklist.add/done`, `comment`, `comment.edit`, `comment.remove`. Code: `server/src/domain/history.ts`.
 
 ### task_assignees
 `task_id`, `user_id`. One or two rows per task.
@@ -158,7 +158,7 @@ v2 also adds `tasks.progress_manual` (0–100 or NULL) and `tasks.missed_at`. Si
 `id`, `task_id`, `text`, `done`, `rank`.
 
 ### comments
-`id`, `task_id`, `user_id`, `body`, `created_at`.
+`id`, `task_id`, `user_id`, `body`, `created_at`, `edited_at` (v39, nullable ISO timestamp set when a comment is edited).
 
 ### recurring_rules
 `id`, `title`, `description`, `category_id`, `freq` (`daily` | `weekdays` | `weekly`), `weekdays_mask` (bit 0 = Monday … bit 6 = Sunday, used by `weekly`), `start_time`, `end_time`, `default_sp`, `active`, `created_by`, `created_at`.

@@ -26,6 +26,13 @@ function reqInt(args: Record<string, unknown>, key: string): number {
   return n;
 }
 
+function optInt(args: Record<string, unknown>, key: string): number | undefined {
+  if (args[key] === undefined || args[key] === null) return undefined;
+  const n = args[key];
+  if (typeof n !== "number" || !Number.isInteger(n)) throw new ToolError(`${key} must be an integer`);
+  return n;
+}
+
 function optGroupId(args: Record<string, unknown>): number | undefined {
   if (args.groupId === undefined || args.groupId === null) return undefined;
   return reqInt(args, "groupId");
@@ -190,7 +197,7 @@ export const MCP_TOOLS: McpTool[] = [
     },
   },
 
-  // --- Tasks & Backlog (10) ---
+  // --- Tasks & Backlog (12) ---
   {
     name: "list_tasks",
     description:
@@ -485,6 +492,43 @@ export const MCP_TOOLS: McpTool[] = [
     async run(args, { call }) {
       const id = reqInt(args, "taskId");
       return call("POST", `/tasks/${id}/comments`, { body: reqStr(args, "body") });
+    },
+  },
+  {
+    name: "list_comments",
+    description: "List comments on a task in chronological order (oldest first), paginated, with author name and edit info.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "integer", description: "Task ID." },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Max comments to return (default: 50, max: 200)." },
+        offset: { type: "integer", minimum: 0, description: "Number of comments to skip (default: 0)." },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const id = reqInt(args, "taskId");
+      const limit = optInt(args, "limit");
+      const offset = optInt(args, "offset");
+      return call("GET", `/tasks/${id}/comments${qs({ limit, offset })}`);
+    },
+  },
+  {
+    name: "update_task_comment",
+    description: "Edit one of your own comments on a task.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        commentId: { type: "integer", description: "Comment ID." },
+        body: { type: "string", description: "Updated comment text." },
+      },
+      required: ["commentId", "body"],
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      const id = reqInt(args, "commentId");
+      return call("PATCH", `/comments/${id}`, { body: reqStr(args, "body") });
     },
   },
 

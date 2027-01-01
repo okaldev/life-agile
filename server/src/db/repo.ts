@@ -6,6 +6,8 @@ import type {
   Category,
   ChecklistItem,
   Comment,
+  CommentListItem,
+  CommentPage,
   Epic,
   HabitLog,
   HabitMember,
@@ -125,7 +127,43 @@ export function mapChecklist(r: Row): ChecklistItem {
 }
 
 export function mapComment(r: Row): Comment {
-  return { id: r.id, taskId: r.task_id, userId: r.user_id, body: r.body, createdAt: r.created_at };
+  return {
+    id: r.id,
+    taskId: r.task_id,
+    userId: r.user_id,
+    body: r.body,
+    createdAt: r.created_at,
+    editedAt: r.edited_at ?? null,
+  };
+}
+
+export function listComments(db: DB, taskId: number, limit: number, offset: number): CommentPage {
+  const total = (db.prepare("SELECT count(*) AS n FROM comments WHERE task_id = ?").get(taskId) as { n: number }).n;
+  const rows = db
+    .prepare(
+      `SELECT c.*, u.name AS author_name
+       FROM comments c
+       LEFT JOIN users u ON u.id = c.user_id
+       WHERE c.task_id = ?
+       ORDER BY c.created_at ASC, c.id ASC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(taskId, limit, offset) as Row[];
+  const items: CommentListItem[] = rows.map((r) => {
+    const c = mapComment(r);
+    return {
+      ...c,
+      authorName: r.author_name ?? null,
+      edited: (c.editedAt ?? null) !== null,
+    };
+  });
+  return {
+    items,
+    total,
+    limit,
+    offset,
+    hasMore: offset + items.length < total,
+  };
 }
 
 export function setAssignees(db: DB, taskId: number, userIds: number[]): void {

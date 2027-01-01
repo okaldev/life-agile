@@ -121,7 +121,7 @@ test("MCP protocol handshake, tools/list safe mode, and error handling", async (
 
   const list = await (await mcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, token)).json();
   const names = (list.result.tools as { name: string }[]).map((t) => t.name);
-  assert.equal(names.length, 46);
+  assert.equal(names.length, 48);
   // Safe mode: no delete or sprint lifecycle transition tools.
   assert.ok(!names.some((n) => n.startsWith("delete_") || n.includes("finish_planning") || n.includes("start_planning")));
 

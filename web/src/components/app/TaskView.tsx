@@ -1,7 +1,7 @@
 // Read-first task view: values are shown as text; a click on a value opens a small editor (popover or inline).
 // Each value appears once. See openwiki/requirements.md (Task dialog).
 import type { Comment, Epic, MarkStatus, Task, TaskDetail, TaskStatus } from "@shared/types.ts";
-import { ArrowRightLeft, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, ChevronDown, Flag, MoreHorizontal, Plus, Repeat, Send, Trash2, Undo2, X, Zap } from "lucide-react";
+import { ArrowRightLeft, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, ChevronDown, Flag, MoreHorizontal, Pencil, Plus, Repeat, Send, Trash2, Undo2, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -478,12 +478,18 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
   const [showChecklist, setShowChecklist] = useState(false);
   const [newItem, setNewItem] = useState("");
   const [comment, setComment] = useState("");
+  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState("");
   const [convert, setConvert] = useState(false);
 
   const load = useCallback(() => {
     void api.get<TaskDetail>(`/api/tasks/${id}`).then(setDetail).catch(() => {});
   }, [id]);
   useEffect(load, [load, task?.updatedAt]);
+  useEffect(() => {
+    setEditingCommentId(null);
+    setEditingCommentBody("");
+  }, [id]);
 
   const t: Task | undefined = task ?? detail ?? undefined;
   if (!t) return <div className="p-6 text-sm text-muted-foreground">Yükleniyor…</div>;
@@ -515,6 +521,14 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
     if (!comment.trim()) return;
     await api.post<Comment>(`/api/tasks/${id}/comments`, { body: comment });
     setComment("");
+    load();
+  };
+  const saveComment = async (commentId: number) => {
+    const trimmed = editingCommentBody.trim();
+    if (!trimmed) return;
+    await api.patch<Comment>(`/api/comments/${commentId}`, { body: trimmed });
+    setEditingCommentId(null);
+    setEditingCommentBody("");
     load();
   };
   const removeComment = async (commentId: number) => {
@@ -775,23 +789,71 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
         <section className="space-y-2 border-t pt-4">
           {detail?.comments.map((c) => {
             const u = users.find((x) => x.id === c.userId);
+            const isEditing = editingCommentId === c.id;
             return (
               <div key={c.id} className="group flex gap-2 text-sm">
                 <UserAvatar user={u} className="mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-muted-foreground">
                     <span className="font-medium text-foreground">{u?.name}</span> · {relativeTime(c.createdAt)}
+                    {c.editedAt && <span className="text-muted-foreground"> · düzenlendi</span>}
                   </p>
-                  <p className="whitespace-pre-wrap">{c.body}</p>
+                  {isEditing ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void saveComment(c.id);
+                      }}
+                      className="mt-1 space-y-1.5"
+                    >
+                      <Textarea
+                        autoFocus
+                        rows={2}
+                        value={editingCommentBody}
+                        onChange={(e) => setEditingCommentBody(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setEditingCommentId(null);
+                          }
+                        }}
+                        className="min-h-0 text-sm"
+                      />
+                      <div className="flex gap-1.5">
+                        <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={!editingCommentBody.trim()}>
+                          Kaydet
+                        </Button>
+                        <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setEditingCommentId(null)}>
+                          İptal
+                        </Button>
+                      </div>
+                    </form>
+                  ) : (
+                    <p className="whitespace-pre-wrap">{c.body}</p>
+                  )}
                 </div>
-                {c.userId === state.me?.id && (
-                  <button
-                    className="self-start text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                    onClick={() => void removeComment(c.id)}
-                    aria-label="Yorumu sil"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
+                {c.userId === state.me?.id && !isEditing && (
+                  <div className="flex items-start gap-1 self-start opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => {
+                        setEditingCommentId(c.id);
+                        setEditingCommentBody(c.body);
+                      }}
+                      aria-label="Yorumu düzenle"
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => void removeComment(c.id)}
+                      aria-label="Yorumu sil"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
                 )}
               </div>
             );

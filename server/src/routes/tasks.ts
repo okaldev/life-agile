@@ -4,7 +4,7 @@ import type { Task } from "../../../shared/types.ts";
 import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
-import { getTask, getTaskDetail, listTasks, mapChecklist, mapComment, setAssignees } from "../db/repo.ts";
+import { getTask, getTaskDetail, listComments, listTasks, mapChecklist, mapComment, setAssignees } from "../db/repo.ts";
 import { addBlock, deleteBlock, followTaskStatus, getBlock, setBlockStatus, updateBlockTime } from "../domain/blocks.ts";
 import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
@@ -149,6 +149,14 @@ function mapCategoryToGroup(db: DB, categoryId: number | null, targetGroupId: nu
     .prepare("SELECT id FROM categories WHERE group_id = ? AND lower(name) = lower(?) AND archived = 0 LIMIT 1")
     .get(targetGroupId, old.name) as { id: number } | undefined;
   return match ? match.id : null;
+}
+
+function parseQueryInt(raw: string | undefined, name: string, fallback: number): number {
+  if (raw === undefined) return fallback;
+  if (!/^-?\d+$/.test(raw)) throw new HttpError(400, `bad ${name}`);
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n)) throw new HttpError(400, `bad ${name}`);
+  return n;
 }
 
 export function taskRoutes(db: DB): Hono<AppEnv> {
@@ -493,6 +501,14 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   });
 
   // Comments
+  app.get("/tasks/:id/comments", (c) => {
+    const taskId = idParam(c);
+    if (!canAccessRecord(db, c.get("user").id, "task", taskId)) throw new HttpError(404, "not found");
+    const limit = Math.max(1, Math.min(200, parseQueryInt(c.req.query("limit"), "limit", 50)));
+    const offset = Math.max(0, parseQueryInt(c.req.query("offset"), "offset", 0));
+    return c.json(listComments(db, taskId, limit, offset));
+  });
+
   app.post("/tasks/:id/comments", async (c) => {
     const taskId = idParam(c);
     const task = getTask(db, taskId);
@@ -504,6 +520,22 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     touch(c, taskId);
     logActivity(db, c, "comment", "task", taskId, `"${shortTitle(task)}" görevine yorum yaptı`);
     return c.json(mapComment(db.prepare("SELECT * FROM comments WHERE id = ?").get(res.lastInsertRowid) as any), 201);
+  });
+
+  app.patch("/comments/:id", async (c) => {
+    const id = idParam(c);
+    const row = db.prepare("SELECT * FROM comments WHERE id = ?").get(id) as any;
+    if (!row || !canAccessRecord(db, c.get("user").id, "comment", id)) throw new HttpError(404, "not found");
+    if (row.user_id !== c.get("user").id) throw new HttpError(403, "own comments only");
+    const text = v.str((await body(c)).body, "body", 5000);
+    if (!text) throw new HttpError(400, "body required");
+    if (text === row.body) return c.json(mapComment(row));
+    db.prepare("UPDATE comments SET body = ?, edited_at = ? WHERE id = ?").run(text, nowIso(), id);
+    recordHistory(db, row.task_id, c.get("user").id, [{ field: "comment.edit", oldValue: null, newValue: null }]);
+    touch(c, row.task_id);
+    const task = getTask(db, row.task_id);
+    if (task) logActivity(db, c, "comment.edit", "task", row.task_id, `"${shortTitle(task)}" görevindeki yorumunu düzenledi`);
+    return c.json(mapComment(db.prepare("SELECT * FROM comments WHERE id = ?").get(id) as any));
   });
 
   app.delete("/comments/:id", (c) => {

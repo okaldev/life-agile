@@ -87,6 +87,8 @@ function useDescribe() {
         return n?.done ? `“${n.text}” maddesini tamamladı` : `“${n?.text}” maddesini geri aldı`;
       case "comment":
         return "yorum yaptı";
+      case "comment.edit":
+        return "yorumunu düzenledi";
       case "comment.remove":
         return "yorumunu sildi";
       default:
@@ -109,10 +111,11 @@ const STATUS_FIELDS = new Set(["created", "status", "progressManual", "cancelled
 
 function matchesHistoryFilter(e: TaskHistoryEntry, f: HistoryFilter): boolean {
   if (f === "all") return true;
-  if (f === "comment") return e.field === "comment" || e.field === "comment.remove";
+  const isComment = e.field === "comment" || e.field === "comment.edit" || e.field === "comment.remove";
+  if (f === "comment") return isComment;
   if (f === "status") return STATUS_FIELDS.has(e.field);
   if (f === "calendar") return e.field.startsWith("part.") || e.field === "dueDate";
-  return e.field !== "comment" && e.field !== "comment.remove" && !STATUS_FIELDS.has(e.field) && !e.field.startsWith("part.") && e.field !== "dueDate";
+  return !isComment && !STATUS_FIELDS.has(e.field) && !e.field.startsWith("part.") && e.field !== "dueDate";
 }
 
 export function TaskHistory({ taskId, version }: { taskId: number; version: string }) {

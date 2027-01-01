@@ -284,7 +284,7 @@ export interface Task {
   groupId?: number | null;
 }
 
-/** One change of a task. field: a Task field name, or created / part.add / part.remove / part.status / checklist.add / checklist.done / comment / comment.remove. */
+/** One change of a task. field: a Task field name, or created / part.add / part.remove / part.status / checklist.add / checklist.done / comment / comment.edit / comment.remove. */
 export interface TaskHistoryEntry {
   id: number;
   taskId: number;
@@ -309,6 +309,20 @@ export interface Comment {
   userId: number;
   body: string;
   createdAt: string;
+  editedAt?: string | null;
+}
+
+export interface CommentListItem extends Comment {
+  authorName: string | null;
+  edited: boolean;
+}
+
+export interface CommentPage {
+  items: CommentListItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
 }
 
 export interface TaskDetail extends Task {
