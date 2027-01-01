@@ -5,6 +5,7 @@ import type { DB } from "../db/db.ts";
 import { nowIso } from "../db/db.ts";
 import { listUsers } from "../db/repo.ts";
 import { body, emit, HttpError, idParam } from "./common.ts";
+import { userGroupIds } from "../domain/visibility.ts";
 
 export const AVATAR_MAX_BYTES = 200 * 1024;
 const DATA_URL = /^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/=]+)$/;
@@ -22,14 +23,14 @@ export function profileRoutes(db: DB): Hono<AppEnv> {
        ON CONFLICT (user_id) DO UPDATE SET mime = excluded.mime, data = excluded.data, updated_at = excluded.updated_at`,
     ).run(c.get("user").id, m[1], data, nowIso());
     const users = listUsers(db);
-    emit(c, "users.changed", users);
+    emit(c, "users.changed", { refresh: true }, userGroupIds(db, c.get("user").id));
     return c.json(users.find((u) => u.id === c.get("user").id));
   });
 
   app.delete("/me/avatar", (c) => {
     db.prepare("DELETE FROM user_avatars WHERE user_id = ?").run(c.get("user").id);
     const users = listUsers(db);
-    emit(c, "users.changed", users);
+    emit(c, "users.changed", { refresh: true }, userGroupIds(db, c.get("user").id));
     return c.json(users.find((u) => u.id === c.get("user").id));
   });
 

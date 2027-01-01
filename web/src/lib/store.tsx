@@ -286,6 +286,7 @@ export function StoreProvider({ page, children }: { page: string; children: Reac
           break;
         case "users.changed":
           if (Array.isArray(ev.data)) dispatch({ type: "users", list: ev.data });
+          else void reload();
           break;
         case "epic.upsert":
           dispatch({ type: "epic", epic: ev.data });
@@ -295,15 +296,19 @@ export function StoreProvider({ page, children }: { page: string; children: Reac
           break;
         case "habit.changed":
           if (Array.isArray(ev.data)) dispatch({ type: "habits", list: ev.data });
+          else void reload();
           break;
         case "ordinaryPresets.changed":
           if (Array.isArray(ev.data)) dispatch({ type: "ordinaryPresets", list: ev.data });
+          else void reload();
           break;
         case "birthdays.changed":
           if (Array.isArray(ev.data)) dispatch({ type: "birthdays", list: ev.data });
+          else void reload();
           break;
         case "category.changed":
           if (Array.isArray(ev.data)) dispatch({ type: "categories", list: ev.data });
+          else void reload();
           break;
         case "recurring.changed":
           if (Array.isArray(ev.data)) dispatch({ type: "rules", list: ev.data });

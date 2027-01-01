@@ -24,6 +24,7 @@ import { isGroupMember, isPersonalGroup, listUserGroups, resolveTargetSync, sync
 import { linkOrCreateMaster, searchMasters, type MasterKind } from "../domain/masters.ts";
 import { generateOccurrences, syncFutureOccurrences } from "../domain/recurrence.ts";
 import { timeZone, today } from "../domain/time.ts";
+import { mergeViewerGroups, recurringViewerGroups, syncedGroupViewers, taskViewerGroupsBatch, userGroupIds } from "../domain/visibility.ts";
 import { listPresence, touchPresence } from "../realtime/hub.ts";
 import { body, emit, HttpError, idParam, logActivity, v, type C } from "./common.ts";
 
@@ -269,7 +270,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     } else {
       db.prepare("INSERT INTO categories (name, color, group_id, master_id) VALUES (?, ?, ?, ?)").run(name, color, gid, masterId);
     }
-    emit(c, "category.changed", listCategories(db, gid));
+    emit(c, "category.changed", { refresh: true }, gid);
     return c.json(listCategories(db, gid), 201);
   });
   app.patch("/categories/:id", async (c) => {
@@ -285,8 +286,8 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     }
     if ("color" in b) db.prepare("UPDATE categories SET color = ? WHERE id = ?").run(v.str(b.color, "color", 20), id);
     if ("archived" in b) db.prepare("UPDATE categories SET archived = ? WHERE id = ?").run(b.archived ? 1 : 0, id);
-    const gid = c.get("groupId");
-    emit(c, "category.changed", listCategories(db, gid));
+    const gid = (db.prepare("SELECT group_id FROM categories WHERE id = ?").get(id) as { group_id: number | null }).group_id ?? c.get("groupId");
+    emit(c, "category.changed", { refresh: true }, gid);
     return c.json(listCategories(db, gid));
   });
 
@@ -321,19 +322,40 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   };
 
   /** Applies a rule change to open sprints: regenerates missing and updates future occurrences. */
-  const applyRule = (c: C, ruleId: number) => {
-    const gid = c.get("groupId");
+  const applyRule = (c: C, ruleId: number, prevRuleViewers?: number[] | null) => {
+    const rule = getRule(db, ruleId);
+    const ruleGid = rule?.groupId ?? c.get("groupId");
     const from = today();
+    const beforeTasks = listTasks(db, "t.recurring_rule_id = ? AND t.status = 'todo' AND t.missed_at IS NULL", ruleId);
+    const beforeByTask = taskViewerGroupsBatch(db, beforeTasks);
     const { changed, removed } = syncFutureOccurrences(db, ruleId, from);
     const created: number[] = [];
-    const active = getSprintByStatus(db, "active", gid);
-    const planned = getSprintByStatus(db, "planned", gid);
+    const active = getSprintByStatus(db, "active", ruleGid);
+    const planned = getSprintByStatus(db, "planned", ruleGid);
     if (active) created.push(...generateOccurrences(db, active.id, from, ruleId));
     if (planned?.groomedAt) created.push(...generateOccurrences(db, planned.id, from, ruleId));
-    for (const id of removed) emit(c, "task.delete", { id });
-    const ids = [...changed, ...created];
-    if (ids.length) for (const t of listTasks(db, `t.id IN (${ids.map(() => "?").join(",")})`, ...ids)) emit(c, "task.upsert", t);
-    emit(c, "recurring.changed", visibleRules(db, gid, c.get("user").id));
+    for (const id of removed) emit(c, "task.delete", { id }, beforeByTask.get(id));
+    if (changed.length) {
+      const changedTasks = listTasks(db, `t.id IN (${changed.map(() => "?").join(",")})`, ...changed);
+      const afterByTask = taskViewerGroupsBatch(db, changedTasks);
+      for (const t of changedTasks) {
+        const after = afterByTask.get(t.id) ?? null;
+        const before = beforeByTask.get(t.id);
+        if (before) {
+          const afterSet = new Set(after ?? [c.get("groupId")]);
+          const lost = before.filter((g) => !afterSet.has(g));
+          if (lost.length > 0) emit(c, "task.delete", { id: t.id }, lost);
+        }
+        emit(c, "task.upsert", t, after);
+      }
+    }
+    if (created.length) {
+      const createdTasks = listTasks(db, `t.id IN (${created.map(() => "?").join(",")})`, ...created);
+      const createdViewers = taskViewerGroupsBatch(db, createdTasks);
+      for (const t of createdTasks) emit(c, "task.upsert", t, createdViewers.get(t.id));
+    }
+    const ruleViewers = mergeViewerGroups(prevRuleViewers, rule ? recurringViewerGroups(db, rule) : null);
+    emit(c, "recurring.changed", { refresh: true }, ruleViewers);
   };
 
   app.get("/recurring", (c) => c.json(visibleRules(db, c.get("groupId"), c.get("user").id)));
@@ -368,9 +390,11 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
       for (const u of assignees) db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(id, u);
       return id;
     });
-    applyRule(c, id);
-    logActivity(db, c, "create", "recurring", id, `"${cols.title}" tekrarlayan görevini ekledi`);
-    return c.json(getRule(db, id), 201);
+    const rule = getRule(db, id)!;
+    const ruleViewers = recurringViewerGroups(db, rule);
+    applyRule(c, id, ruleViewers);
+    logActivity(db, c, "create", "recurring", id, `"${cols.title}" tekrarlayan görevini ekledi`, rule.groupId, ruleViewers);
+    return c.json(rule, 201);
   });
   app.patch("/recurring/:id", async (c) => {
     const id = idParam(c);
@@ -392,6 +416,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
       if (!usersInGroup(db, assignees, prev.groupId ?? null)) throw new HttpError(400, "assigneeIds invalid");
     }
     if (cols.title) cols.master_id = linkOrCreateMaster(db, "recurring", String(cols.title));
+    const prevViewers = recurringViewerGroups(db, prev);
     tx(db, () => {
       const keys = Object.keys(cols);
       if (keys.length)
@@ -404,7 +429,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
         for (const u of assignees) db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(id, u);
       }
     });
-    applyRule(c, id);
+    applyRule(c, id, prevViewers);
     return c.json(getRule(db, id));
   });
   app.delete("/recurring/:id", (c) => {
@@ -412,9 +437,10 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     if (!canAccessRecord(db, c.get("user").id, "recurringRule", id)) throw new HttpError(404, "not found");
     const rule = getRule(db, id);
     if (!rule) throw new HttpError(404, "not found");
+    const prevViewers = recurringViewerGroups(db, rule);
     db.prepare("UPDATE recurring_rules SET active = 0, deleted_at = ? WHERE id = ?").run(new Date().toISOString(), id);
-    applyRule(c, id);
-    logActivity(db, c, "delete", "recurring", id, `"${rule.title}" tekrarlayan görevini sildi`);
+    applyRule(c, id, prevViewers);
+    logActivity(db, c, "delete", "recurring", id, `"${rule.title}" tekrarlayan görevini sildi`, rule.groupId, prevViewers);
     return c.json({ ok: true });
   });
 
@@ -443,7 +469,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
          ON CONFLICT (user_id, date) DO UPDATE SET kind = excluded.kind, note = excluded.note`,
       ).run(userId, date, b.kind, v.str(b.note ?? "", "note", 200));
     }
-    emit(c, "availability.changed", { userId, date });
+    emit(c, "availability.changed", { userId, date }, userGroupIds(db, userId));
     return c.json({ ok: true });
   });
 
@@ -476,7 +502,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const gid = c.get("groupId");
     db.prepare("INSERT INTO birthdays (name, month, day, year, note, group_id) VALUES (?, ?, ?, ?, ?, ?)").run(name, month, day, year, note, gid);
     const list = listBirthdays(db, visibleGroupIdsFor(db, gid, "sync_birthdays"));
-    emit(c, "birthdays.changed", list);
+    emit(c, "birthdays.changed", { refresh: true }, syncedGroupViewers(db, gid, "sync_birthdays"));
     return c.json(list, 201);
   });
   app.patch("/birthdays/:id", async (c) => {
@@ -484,6 +510,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     if (!canAccessRecord(db, c.get("user").id, "birthday", id)) throw new HttpError(404, "not found");
     const b = await body(c);
     const cur = db.prepare("SELECT * FROM birthdays WHERE id = ?").get(id) as Record<string, any> | undefined;
+    const birthdayGroup = (cur?.group_id as number | null | undefined) ?? c.get("groupId");
     if (!cur) throw new HttpError(404, "not found");
     const name = "name" in b ? v.str(b.name, "name", 80) : cur.name;
     if (!name) throw new HttpError(400, "name required");
@@ -493,16 +520,17 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const note = "note" in b ? v.str(b.note ?? "", "note", 200) : cur.note;
     db.prepare("UPDATE birthdays SET name = ?, month = ?, day = ?, year = ?, note = ? WHERE id = ?").run(name, month, day, year, note, id);
     const list = listBirthdays(db, visibleGroupIdsFor(db, c.get("groupId"), "sync_birthdays"));
-    emit(c, "birthdays.changed", list);
+    emit(c, "birthdays.changed", { refresh: true }, syncedGroupViewers(db, birthdayGroup, "sync_birthdays"));
     return c.json(list);
   });
   app.delete("/birthdays/:id", (c) => {
     const id = idParam(c);
     if (!canAccessRecord(db, c.get("user").id, "birthday", id)) throw new HttpError(404, "not found");
+    const birthdayGroup = (db.prepare("SELECT group_id FROM birthdays WHERE id = ?").get(id) as { group_id: number | null } | undefined)?.group_id ?? c.get("groupId");
     const res = db.prepare("DELETE FROM birthdays WHERE id = ?").run(id);
     if (!res.changes) throw new HttpError(404, "not found");
     const list = listBirthdays(db, visibleGroupIdsFor(db, c.get("groupId"), "sync_birthdays"));
-    emit(c, "birthdays.changed", list);
+    emit(c, "birthdays.changed", { refresh: true }, syncedGroupViewers(db, birthdayGroup, "sync_birthdays"));
     return c.json(list);
   });
 

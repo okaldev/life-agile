@@ -1,11 +1,11 @@
 // Calendar routes: general events, event rules, tasks by date range, busy hours, task -> recurring.
 // See openwiki/calendar.md.
 import { Hono } from "hono";
-import type { CalendarItem, EventKind, RecurringFreq } from "../../../shared/types.ts";
+import type { CalendarEvent, CalendarItem, EventKind, RecurringFreq } from "../../../shared/types.ts";
 import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { tx } from "../db/db.ts";
-import { getRule, getSprintByStatus, getTask, listRules, listTasks, listUsers, mapHabitLog } from "../db/repo.ts";
+import { getRule, getSprintByStatus, getTask, listTasks, listUsers, mapHabitLog } from "../db/repo.ts";
 import { mapBlock } from "../domain/blocks.ts";
 import {
   busyHours,
@@ -27,6 +27,7 @@ import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedHabitLogClause
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { generateOccurrences, ruleHitsDate } from "../domain/recurrence.ts";
 import { addDays, today } from "../domain/time.ts";
+import { eventViewerGroups, eventViewerGroupsBatch, mergeViewerGroups, recurringViewerGroups, syncedGroupViewers, taskViewerGroups, taskViewerGroupsBatch } from "../domain/visibility.ts";
 import { body, emit, HttpError, idParam, logActivity, shortTitle, spanEnd, v, type C } from "./common.ts";
 
 const KINDS: EventKind[] = ["meet", "guest", "out", "busy", "other"];
@@ -156,18 +157,34 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     };
     const userId = c.get("user").id;
     let created: number[];
+    let activityViewers: number[] | null;
     if (b.repeat) {
       if (!FREQS.includes(b.repeat.freq)) throw new HttpError(400, "bad repeat.freq");
       const mask = v.int(b.repeat.weekdaysMask ?? 0, "weekdaysMask", 0, 127, false)!;
       if (b.repeat.freq === "weekly" && mask === 0) throw new HttpError(400, "weekdaysMask required");
       const rule = createEventRule(db, { ...input, freq: b.repeat.freq, weekdaysMask: mask, startDate: date }, userId);
       created = materializeEvents(db, date, addDays(date, 20), rule.id);
-      emit(c, "eventRules.changed", visibleEventRules(c));
+      activityViewers = eventViewerGroups(db, rule);
+      emit(c, "eventRules.changed", { refresh: true }, activityViewers);
     } else {
-      created = [createEvent(db, input, userId).id];
+      const ev = createEvent(db, input, userId);
+      created = [ev.id];
+      activityViewers = eventViewerGroups(db, ev);
     }
-    for (const id of created) emit(c, "calendarEvent.upsert", getEvent(db, id));
-    logActivity(db, c, "create", "event", created[0] ?? null, `"${title}" etkinliğini ekledi${b.repeat ? " (tekrarlı)" : ""}`);
+    for (const id of created) {
+      const ev = getEvent(db, id);
+      if (ev) emit(c, "calendarEvent.upsert", ev, eventViewerGroups(db, ev));
+    }
+    logActivity(
+      db,
+      c,
+      "create",
+      "event",
+      created[0] ?? null,
+      `"${title}" etkinliğini ekledi${b.repeat ? " (tekrarlı)" : ""}`,
+      eventGroupId,
+      activityViewers,
+    );
     return c.json(created.map((id) => getEvent(db, id)), 201);
   });
 
@@ -202,8 +219,15 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     if ("attendeeIds" in b) patch.attendeeIds = attendees(db, b.attendeeIds, existing.groupId ?? null);
     if ("ordinary" in b) patch.ordinary = !!b.ordinary;
     if ("sp" in b) patch.sp = v.points(b.sp, "sp");
-    const ev = updateEvent(db, id, patch);
-    emit(c, "calendarEvent.upsert", ev);
+    const viewersBefore = eventViewerGroups(db, existing);
+    const ev = updateEvent(db, id, patch)!;
+    const viewersAfter = eventViewerGroups(db, ev);
+    const beforeList = viewersBefore ?? [c.get("groupId")];
+    const afterList = viewersAfter ?? [c.get("groupId")];
+    const afterSet = new Set(afterList);
+    const lost = beforeList.filter((g) => !afterSet.has(g));
+    if (lost.length > 0) emit(c, "calendarEvent.delete", { id }, lost);
+    emit(c, "calendarEvent.upsert", ev, viewersAfter);
     return c.json(ev);
   });
 
@@ -212,28 +236,53 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     if (!canAccessRecord(db, c.get("user").id, "calendarEvent", id)) throw new HttpError(404, "not found");
     const ev = getEvent(db, id);
     if (!ev) throw new HttpError(404, "not found");
+    const viewers = eventViewerGroups(db, ev);
     if (ev.ruleId) {
       // Keep the rule from creating it again: mark it missed instead of deleting.
       updateEvent(db, id, { status: "missed" });
-      emit(c, "calendarEvent.upsert", getEvent(db, id));
+      emit(c, "calendarEvent.upsert", getEvent(db, id), viewers);
     } else {
       db.prepare("DELETE FROM calendar_events WHERE id = ?").run(id);
-      emit(c, "calendarEvent.delete", { id });
+      emit(c, "calendarEvent.delete", { id }, viewers);
     }
-    logActivity(db, c, "delete", "event", id, `"${ev.title}" etkinliğini sildi`);
+    logActivity(db, c, "delete", "event", id, `"${ev.title}" etkinliğini sildi`, ev.groupId, viewers);
     return c.json({ ok: true });
   });
 
   // Event rules (series)
   app.get("/event-rules", (c) => c.json(visibleEventRules(c)));
 
-  const applyRule = (c: C, ruleId: number) => {
+  const applyRule = (c: C, ruleId: number, prevRuleViewers?: number[] | null) => {
     const from = today();
+    const existingIds = (
+      db.prepare("SELECT id FROM v_calendar_events WHERE rule_id = ? AND status = 'planned' AND date >= ?").all(ruleId, from) as { id: number }[]
+    ).map((r) => r.id);
+    const beforeByEvent = eventViewerGroupsBatch(
+      db,
+      existingIds.map((eid) => getEvent(db, eid)).filter((e): e is CalendarEvent => e != null),
+    );
     const { changed, removed } = syncFutureEvents(db, ruleId, from);
     const created = materializeEvents(db, from, addDays(from, 20), ruleId);
-    for (const id of removed) emit(c, "calendarEvent.delete", { id });
-    for (const id of [...changed, ...created]) emit(c, "calendarEvent.upsert", getEvent(db, id));
-    emit(c, "eventRules.changed", visibleEventRules(c));
+    for (const id of removed) emit(c, "calendarEvent.delete", { id }, beforeByEvent.get(id));
+    const changedEvents = changed.map((id) => getEvent(db, id)).filter((e): e is CalendarEvent => e != null);
+    const changedViewers = eventViewerGroupsBatch(db, changedEvents);
+    for (const ev of changedEvents) {
+      const id = ev.id;
+      const after = changedViewers.get(id) ?? null;
+      const before = beforeByEvent.get(id);
+      if (before) {
+        const afterSet = new Set(after ?? [c.get("groupId")]);
+        const lost = before.filter((g) => !afterSet.has(g));
+        if (lost.length > 0) emit(c, "calendarEvent.delete", { id }, lost);
+      }
+      emit(c, "calendarEvent.upsert", ev, after);
+    }
+    const createdEvents = created.map((id) => getEvent(db, id)).filter((e): e is CalendarEvent => e != null);
+    const createdViewers = eventViewerGroupsBatch(db, createdEvents);
+    for (const ev of createdEvents) emit(c, "calendarEvent.upsert", ev, createdViewers.get(ev.id));
+    const rule = getEventRule(db, ruleId);
+    const ruleViewers = mergeViewerGroups(prevRuleViewers, rule ? eventViewerGroups(db, rule) : null);
+    emit(c, "eventRules.changed", { refresh: true }, ruleViewers);
   };
 
   app.patch("/event-rules/:id", async (c) => {
@@ -262,6 +311,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     if ("active" in b) cols.active = b.active ? 1 : 0;
     if ("sp" in b) cols.sp = v.points(b.sp, "sp");
     const nextAttendees = "attendeeIds" in b ? attendees(db, b.attendeeIds, rule.groupId ?? null) : null;
+    const prevRuleViewers = eventViewerGroups(db, rule);
     tx(db, () => {
       const keys = Object.keys(cols);
       if (keys.length)
@@ -271,7 +321,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
         for (const u of nextAttendees) db.prepare("INSERT INTO event_rule_attendees (rule_id, user_id) VALUES (?, ?)").run(id, u);
       }
     });
-    applyRule(c, id);
+    applyRule(c, id, prevRuleViewers);
     return c.json(getEventRule(db, id));
   });
 
@@ -280,9 +330,10 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     if (!canAccessRecord(db, c.get("user").id, "eventRule", id)) throw new HttpError(404, "not found");
     const rule = getEventRule(db, id);
     if (!rule) throw new HttpError(404, "not found");
+    const ruleViewers = eventViewerGroups(db, rule);
     db.prepare("UPDATE event_rules SET active = 0, deleted_at = ? WHERE id = ?").run(new Date().toISOString(), id);
-    applyRule(c, id);
-    logActivity(db, c, "delete", "event", null, `"${rule.title}" etkinlik serisini sildi`);
+    applyRule(c, id, ruleViewers);
+    logActivity(db, c, "delete", "event", null, `"${rule.title}" etkinlik serisini sildi`, rule.groupId, ruleViewers);
     return c.json({ ok: true });
   });
 
@@ -398,10 +449,14 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
       return { ruleId, linked };
     });
 
-    for (const t of listTasks(db, "t.recurring_rule_id = ?", ruleId)) emit(c, "task.upsert", t);
-    emit(c, "recurring.changed", listRules(db, visibleGroupIdsFor(db, gid, "sync_recurring")));
-    logActivity(db, c, "create", "recurring", ruleId, `"${shortTitle(task)}" görevini tekrarlayana çevirdi`);
-    return c.json({ rule: getRule(db, ruleId), linked }, 201);
+    const rule = getRule(db, ruleId)!;
+    const ruleViewers = recurringViewerGroups(db, rule);
+    const ruleTasks = listTasks(db, "t.recurring_rule_id = ?", ruleId);
+    const ruleTaskViewers = taskViewerGroupsBatch(db, ruleTasks);
+    for (const t of ruleTasks) emit(c, "task.upsert", t, ruleTaskViewers.get(t.id));
+    emit(c, "recurring.changed", { refresh: true }, ruleViewers);
+    logActivity(db, c, "create", "recurring", ruleId, `"${shortTitle(task)}" görevini tekrarlayana çevirdi`, rule.groupId, ruleViewers);
+    return c.json({ rule, linked }, 201);
   });
 
   // Reusable presets for ordinary daily activities ("Günlük iş").
@@ -412,14 +467,15 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
     if (!name) throw new HttpError(400, "name required");
     const gid = c.get("groupId");
     const preset = createOrdinaryPreset(db, name, gid);
-    emit(c, "ordinaryPresets.changed", listOrdinaryPresets(db, visibleGroupIdsFor(db, gid, "sync_ordinary")));
+    emit(c, "ordinaryPresets.changed", { refresh: true }, syncedGroupViewers(db, gid, "sync_ordinary"));
     return c.json(preset, 201);
   });
   app.delete("/ordinary-presets/:id", (c) => {
     const id = idParam(c);
     if (!canAccessRecord(db, c.get("user").id, "ordinaryPreset", id)) throw new HttpError(404, "not found");
+    const presetGroup = (db.prepare("SELECT group_id FROM ordinary_presets WHERE id = ?").get(id) as { group_id: number | null } | undefined)?.group_id ?? c.get("groupId");
     if (!deleteOrdinaryPreset(db, id)) throw new HttpError(404, "not found");
-    emit(c, "ordinaryPresets.changed", listOrdinaryPresets(db, visibleGroupIdsFor(db, c.get("groupId"), "sync_ordinary")));
+    emit(c, "ordinaryPresets.changed", { refresh: true }, syncedGroupViewers(db, presetGroup, "sync_ordinary"));
     return c.json({ ok: true });
   });
 

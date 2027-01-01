@@ -13,6 +13,7 @@ import { linkOrCreateMaster } from "../domain/masters.ts";
 import { motivationMessages } from "../domain/habits.ts";
 import { activeHabitStats } from "../domain/metrics.ts";
 import { addDays, today } from "../domain/time.ts";
+import { habitLogViewerGroups, habitViewerGroups, mergeViewerGroups } from "../domain/visibility.ts";
 import { body, emit, HttpError, idParam, logActivity, spanEnd, v, type C } from "./common.ts";
 
 const DEFAULT_COLOR = { bad: "#ef4444", good: "#10b981" } as const;
@@ -80,8 +81,8 @@ function logUser(db: DB, c: C, x: unknown, groupId: number | null = null): numbe
   return id;
 }
 
-function emitHabits(db: DB, c: C) {
-  emit(c, "habit.changed", listHabits(db, visibleGroupIdsFor(db, c.get("groupId"), "sync_habits")));
+function emitHabits(c: C, viewers: number[] | null | undefined) {
+  emit(c, "habit.changed", { refresh: true }, viewers);
 }
 
 export function habitRoutes(db: DB): Hono<AppEnv> {
@@ -127,7 +128,7 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
       return habitId;
     });
     const habit = getHabit(db, id)!;
-    emitHabits(db, c);
+    emitHabits(c, habitViewerGroups(db, habit));
     return c.json(habit, 201);
   });
 
@@ -147,14 +148,17 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     if ("archived" in b) db.prepare("UPDATE bad_habits SET archived_at = ? WHERE id = ?").run(b.archived ? nowIso() : null, id);
     if ("sp" in b) db.prepare("UPDATE bad_habits SET sp = ? WHERE id = ?").run(v.points(b.sp, "sp"), id);
     if ("counter" in b) db.prepare("UPDATE bad_habits SET counter = ? WHERE id = ?").run(b.counter ? 1 : 0, id);
-    emitHabits(db, c);
-    return c.json(getHabit(db, id));
+    const habit = getHabit(db, id)!;
+    emitHabits(c, habitViewerGroups(db, habit));
+    return c.json(habit);
   });
 
   /** Join a habit or update a member's personal target (period, count, and unit). */
   app.put("/habits/:id/member", async (c) => {
     const id = idParam(c);
     const row = getHabitRow(db, id, c.get("user").id);
+    const prevHabit = getHabit(db, id);
+    const prevViewers = prevHabit ? habitViewerGroups(db, prevHabit) : null;
     const kind = habitKind(row.kind);
     const b = await body(c);
     const userId = logUser(db, c, b.userId, row.group_id ?? null);
@@ -169,29 +173,35 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
          target_count = excluded.target_count,
          target_unit = excluded.target_unit`,
     ).run(id, userId, targetPeriod, targetCount, targetUnit, today());
-    emitHabits(db, c);
-    return c.json(getHabit(db, id));
+    const habit = getHabit(db, id)!;
+    emitHabits(c, mergeViewerGroups(prevViewers, habitViewerGroups(db, habit)));
+    return c.json(habit);
   });
 
   /** Leave a habit (stops tracking for that user; past logs stay). */
   app.delete("/habits/:id/member", (c) => {
     const id = idParam(c);
     getHabitRow(db, id, c.get("user").id);
+    const prevHabit = getHabit(db, id);
+    const prevViewers = prevHabit ? habitViewerGroups(db, prevHabit) : null;
     const q = c.req.query("userId");
     const userId = logUser(db, c, q ? Number(q) : undefined);
     db.prepare("DELETE FROM habit_members WHERE habit_id = ? AND user_id = ?").run(id, userId);
-    emitHabits(db, c);
-    return c.json(getHabit(db, id));
+    const habit = getHabit(db, id)!;
+    emitHabits(c, mergeViewerGroups(prevViewers, habitViewerGroups(db, habit)));
+    return c.json(habit);
   });
 
   /** A habit with logs is archived (its stats stay); a habit without logs is deleted. */
   app.delete("/habits/:id", (c) => {
     const id = idParam(c);
     getHabitRow(db, id, c.get("user").id);
+    const prevHabit = getHabit(db, id);
+    const viewers = prevHabit ? habitViewerGroups(db, prevHabit) : null;
     const used = db.prepare("SELECT 1 FROM habit_logs WHERE habit_id = ? LIMIT 1").get(id);
     if (used) db.prepare("UPDATE bad_habits SET archived_at = coalesce(archived_at, ?) WHERE id = ?").run(nowIso(), id);
     else db.prepare("DELETE FROM bad_habits WHERE id = ?").run(id);
-    emitHabits(db, c);
+    emitHabits(c, viewers);
     return c.json({ ok: true, archived: !!used });
   });
 
@@ -250,9 +260,20 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
       return { logId: newId };
     });
     const log = getHabitLog(db, logId)!;
-    emitHabits(db, c);
-    emit(c, "habitLog.upsert", log);
-    logActivity(db, c, "create", "habitLog", log.id, status === "planned" ? `"${habit.name}" planladı` : `"${habit.name}" kaydı ekledi`);
+    const logViewers = habitLogViewerGroups(db, log);
+    const habitDto = getHabit(db, habitId);
+    emitHabits(c, mergeViewerGroups(habitDto ? habitViewerGroups(db, habitDto) : null, logViewers));
+    emit(c, "habitLog.upsert", log, logViewers);
+    logActivity(
+      db,
+      c,
+      "create",
+      "habitLog",
+      log.id,
+      status === "planned" ? `"${habit.name}" planladı` : `"${habit.name}" kaydı ekledi`,
+      habit.group_id,
+      logViewers,
+    );
     return c.json(log, 201);
   });
 
@@ -290,13 +311,28 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
       const prevAuto = spFromDuration(prev.startTime, prev.endTime, prev.date, prev.endDate);
       if (prev.sp === null || prev.sp === prevAuto) nextSp = spFromDuration(startTime, endTime, date, endDate);
     }
+    const viewersBefore = habitLogViewerGroups(db, prev);
+    const prevHabitDto = habitId !== prev.habitId || userId !== prev.userId ? getHabit(db, prev.habitId) : null;
     tx(db, () => {
       db.prepare("UPDATE habit_logs SET habit_id = ?, user_id = ?, note = ?, quantity = ? WHERE id = ?").run(habitId, userId, note, quantity, id);
       updateItem(db, "habit", id, { date, endDate, startTime, endTime, status, sp: nextSp });
     });
     const log = getHabitLog(db, id)!;
-    if (habitId !== prev.habitId || userId !== prev.userId) emitHabits(db, c);
-    emit(c, "habitLog.upsert", log);
+    const viewersAfter = habitLogViewerGroups(db, log);
+    if (habitId !== prev.habitId || userId !== prev.userId) {
+      const nextHabitDto = getHabit(db, habitId);
+      const habitTargets = mergeViewerGroups(
+        mergeViewerGroups(prevHabitDto ? habitViewerGroups(db, prevHabitDto) : null, nextHabitDto ? habitViewerGroups(db, nextHabitDto) : null),
+        mergeViewerGroups(viewersBefore, viewersAfter),
+      );
+      emitHabits(c, habitTargets);
+    }
+    const beforeList = viewersBefore ?? [c.get("groupId")];
+    const afterList = viewersAfter ?? [c.get("groupId")];
+    const afterSet = new Set(afterList);
+    const lost = beforeList.filter((g) => !afterSet.has(g));
+    if (lost.length > 0) emit(c, "habitLog.delete", { id }, lost);
+    emit(c, "habitLog.upsert", log, viewersAfter);
     return c.json(log);
   });
 
@@ -304,11 +340,15 @@ export function habitRoutes(db: DB): Hono<AppEnv> {
     const id = idParam(c);
     const log = getHabitLog(db, id);
     if (!log || !canAccessRecord(db, c.get("user").id, "habitLog", id)) throw new HttpError(404, "not found");
+    const logViewers = habitLogViewerGroups(db, log);
+    const habitDto = getHabit(db, log.habitId);
+    const habit = db.prepare("SELECT name, group_id FROM bad_habits WHERE id = ?").get(log.habitId) as
+      | { name: string; group_id: number | null }
+      | undefined;
     db.prepare("DELETE FROM habit_logs WHERE id = ?").run(id);
-    emitHabits(db, c);
-    emit(c, "habitLog.delete", { id });
-    const habit = db.prepare("SELECT name FROM bad_habits WHERE id = ?").get(log.habitId) as { name: string } | undefined;
-    if (habit) logActivity(db, c, "delete", "habitLog", id, `"${habit.name}" kaydını sildi`);
+    emitHabits(c, mergeViewerGroups(habitDto ? habitViewerGroups(db, habitDto) : null, logViewers));
+    emit(c, "habitLog.delete", { id }, logViewers);
+    if (habit) logActivity(db, c, "delete", "habitLog", id, `"${habit.name}" kaydını sildi`, habit.group_id, logViewers);
     return c.json({ ok: true });
   });
 

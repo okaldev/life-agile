@@ -20,6 +20,7 @@ import {
   type DayCounts,
 } from "../domain/nudges.ts";
 import { localNow, type LocalNow } from "../domain/time.ts";
+import { groupAndPersonalHubs, userGroupIds } from "../domain/visibility.ts";
 import { broadcast } from "../realtime/hub.ts";
 import { sendToUser, type PushPayload } from "./push.ts";
 
@@ -81,7 +82,8 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
   const users = listUsers(db);
 
   const focus = focusTick(db);
-  for (const userId of focus.changed) broadcast("focus.changed", { userId, live: liveOf(db, userId) }, userId, null);
+  for (const userId of focus.changed)
+    broadcast("focus.changed", { userId, live: liveOf(db, userId) }, userId, null, userGroupIds(db, userId));
   for (const p of focus.pushes) await notify(db, p.key, p.userId, p.payload);
 
   if (due(now, "03:00") && claim(db, `backup:${now.date}`)) {
@@ -101,8 +103,11 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
       started.id,
       `Sprint ${started.number} zamanında başladı`,
     );
-    broadcast("sprint.changed", { activeSprint: getSprintByStatus(db, "active"), plannedSprint: null }, null, null);
-    broadcast("planning.changed", { refresh: true }, null, null);
+    const startedGroupId =
+      (db.prepare("SELECT group_id FROM sprints WHERE id = ?").get(started.id) as { group_id: number | null } | undefined)?.group_id ?? null;
+    const sprintTargets = groupAndPersonalHubs(db, startedGroupId) ?? undefined;
+    broadcast("sprint.changed", { activeSprint: getSprintByStatus(db, "active", startedGroupId ?? undefined), plannedSprint: null }, null, null, sprintTargets);
+    broadcast("planning.changed", { refresh: true }, null, null, sprintTargets);
     for (const u of users)
       await notify(db, `sprint-start:${started.id}:${u.id}`, u.id, {
         title: `Sprint ${started.number} başladı`,

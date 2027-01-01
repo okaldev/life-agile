@@ -7,6 +7,7 @@ import { nowIso, tx } from "../db/db.ts";
 import { canAccessRecord, sameGroup } from "../domain/authz.ts";
 import { isGroupMember } from "../domain/groups.ts";
 import { body, emit, HttpError, idParam, v } from "./common.ts";
+import { groupAndPersonalHubs } from "../domain/visibility.ts";
 
 export const VISION_IMAGE_MAX_BYTES = 1_500_000;
 const DATA_URL = /^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/=]+)$/;
@@ -122,7 +123,7 @@ export function visionRoutes(db: DB): Hono<AppEnv> {
       )
       .run(gid, kind, x, y, w, h, nextZ, title, noteBody, color, imageId, epicId, c.get("user").id, now, now);
     const item = getItem(db, Number(res.lastInsertRowid), gid)!;
-    emit(c, "vision.upsert", item);
+    emit(c, "vision.upsert", item, groupAndPersonalHubs(db, gid));
     return c.json(item, 201);
   });
 
@@ -155,7 +156,7 @@ export function visionRoutes(db: DB): Hono<AppEnv> {
       gid,
     );
     const item = getItem(db, id, gid)!;
-    emit(c, "vision.upsert", item);
+    emit(c, "vision.upsert", item, groupAndPersonalHubs(db, gid));
     return c.json(item);
   });
 
@@ -173,7 +174,7 @@ export function visionRoutes(db: DB): Hono<AppEnv> {
         if (!used) db.prepare("DELETE FROM vision_images WHERE id = ?").run(row.image_id);
       }
     });
-    emit(c, "vision.delete", { id });
+    emit(c, "vision.delete", { id }, groupAndPersonalHubs(db, gid));
     return c.json({ ok: true });
   });
 

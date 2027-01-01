@@ -10,6 +10,7 @@ import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
 import { diffTask, listHistory, recordHistory } from "../domain/history.ts";
 import { settleDoneTask } from "../domain/sprint.ts";
+import { taskViewerGroups, taskViewerGroupsBatch } from "../domain/visibility.ts";
 import { hooks } from "../hooks.ts";
 import { body, type C, emit, HttpError, idParam, logActivity, shortTitle, spanEnd, v } from "./common.ts";
 
@@ -275,9 +276,10 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
       return id;
     });
     const task = getTask(db, id)!;
+    const viewers = taskViewerGroups(db, task);
     recordHistory(db, id, user.id, [{ field: "created", oldValue: null, newValue: null }]);
-    emit(c, "task.upsert", task, task.groupId);
-    logActivity(db, c, "create", "task", id, `"${shortTitle(task)}" görevini oluşturdu`, task.groupId);
+    emit(c, "task.upsert", task, viewers);
+    logActivity(db, c, "create", "task", id, `"${shortTitle(task)}" görevini oluşturdu`, task.groupId, viewers);
     hooks.onAssigned(task, user.id, task.assigneeIds);
     return c.json(task, 201);
   });
@@ -322,6 +324,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     if ("sprint_id" in cols && cols.sprint_id !== prev.sprintId && !("unplanned_at" in cols))
       cols.unplanned_at = cols.sprint_id && cols.sprint_id === activeSprintId(db, targetGid) ? nowIso() : null;
     const assignees = "assigneeIds" in b ? validUsers(db, v.ids(b.assigneeIds, "assigneeIds"), targetGid) : null;
+    const viewersBefore = taskViewerGroups(db, prev);
     cols.updated_at = nowIso();
     tx(db, () => {
       const keys = Object.keys(cols);
@@ -336,16 +339,19 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     });
     const task = getTask(db, id)!;
     recordHistory(db, id, c.get("user").id, diffTask(prev, task));
-    const prevGroupId = prev.groupId ?? c.get("groupId");
-    const nextGroupId = task.groupId ?? c.get("groupId");
-    if (prevGroupId !== nextGroupId) emit(c, "task.delete", { id }, prevGroupId);
-    emit(c, "task.upsert", task, nextGroupId);
+    const viewersAfter = taskViewerGroups(db, task);
+    const beforeList = viewersBefore ?? [c.get("groupId")];
+    const afterList = viewersAfter ?? [c.get("groupId")];
+    const afterSet = new Set(afterList);
+    const lost = beforeList.filter((g) => !afterSet.has(g));
+    if (lost.length > 0) emit(c, "task.delete", { id }, lost);
+    emit(c, "task.upsert", task, viewersAfter);
     if (!!prev.cancelledAt !== !!task.cancelledAt)
-      logActivity(db, c, "cancel", "task", id, `"${shortTitle(task)}" ${task.cancelledAt ? "görevini iptal etti" : "görevinin iptalini geri aldı"}`, nextGroupId);
+      logActivity(db, c, "cancel", "task", id, `"${shortTitle(task)}" ${task.cancelledAt ? "görevini iptal etti" : "görevinin iptalini geri aldı"}`, task.groupId, viewersAfter);
     else if (prev.status !== task.status)
-      logActivity(db, c, "status", "task", id, `"${shortTitle(task)}" → ${STATUS_TR[task.status]}`, nextGroupId);
+      logActivity(db, c, "status", "task", id, `"${shortTitle(task)}" → ${STATUS_TR[task.status]}`, task.groupId, viewersAfter);
     else if (prev.sprintId !== task.sprintId)
-      logActivity(db, c, "move", "task", id, `"${shortTitle(task)}" ${task.sprintId ? "sprinte" : "backloga"} taşıdı`, nextGroupId);
+      logActivity(db, c, "move", "task", id, `"${shortTitle(task)}" ${task.sprintId ? "sprinte" : "backloga"} taşıdı`, task.groupId, viewersAfter);
     if (assignees) {
       const added = assignees.filter((u) => !prev.assigneeIds.includes(u));
       if (added.length) hooks.onAssigned(task, c.get("user").id, added);
@@ -357,9 +363,10 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     const id = idParam(c);
     const prev = getTask(db, id);
     if (!prev || !canAccessRecord(db, c.get("user").id, "task", id)) throw new HttpError(404, "not found");
+    const viewers = taskViewerGroups(db, prev);
     db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
-    emit(c, "task.delete", { id }, prev.groupId);
-    logActivity(db, c, "delete", "task", id, `"${shortTitle(prev)}" görevini sildi`, prev.groupId);
+    emit(c, "task.delete", { id }, viewers);
+    logActivity(db, c, "delete", "task", id, `"${shortTitle(prev)}" görevini sildi`, prev.groupId, viewers);
     return c.json({ ok: true });
   });
 
@@ -375,7 +382,8 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     });
     if (ids.length) {
       const tasks = listTasks(db, `t.sprint_id IS NULL AND t.id IN (${ids.map(() => "?").join(",")})`, ...ids);
-      for (const t of tasks) emit(c, "task.upsert", t, t.groupId);
+      const viewers = taskViewerGroupsBatch(db, tasks);
+      for (const t of tasks) emit(c, "task.upsert", t, viewers.get(t.id));
     }
     return c.json({ ok: true });
   });
@@ -398,8 +406,9 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
       { field: "part.add", oldValue: null, newValue: { date: block.date, startTime: block.startTime, endTime: block.endTime } },
     ]);
     const updated = getTask(db, taskId)!;
-    emit(c, "task.upsert", updated, updated.groupId);
-    if (task.blocks.length >= 1) logActivity(db, c, "split", "task", taskId, `"${shortTitle(task)}" görevine takvim parçası ekledi`, updated.groupId);
+    const viewers = taskViewerGroups(db, updated);
+    emit(c, "task.upsert", updated, viewers);
+    if (task.blocks.length >= 1) logActivity(db, c, "split", "task", taskId, `"${shortTitle(task)}" görevine takvim parçası ekledi`, updated.groupId, viewers);
     return c.json(block, 201);
   });
 
@@ -438,9 +447,10 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
         newValue: { date: after.date, startTime: after.startTime, endTime: after.endTime },
       });
     recordHistory(db, task.id, c.get("user").id, [...partChanges, ...diffTask(taskBefore, task).filter((x) => x.field !== "progressManual")]);
-    emit(c, "task.upsert", task, task.groupId);
+    const viewers = taskViewerGroups(db, task);
+    emit(c, "task.upsert", task, viewers);
     if ("status" in b && b.status !== prev.status && b.status !== "planned")
-      logActivity(db, c, "mark", "task", task.id, `"${shortTitle(task)}" ${b.status === "done" ? "yapıldı" : "yapılmadı"} olarak işaretledi`, task.groupId);
+      logActivity(db, c, "mark", "task", task.id, `"${shortTitle(task)}" ${b.status === "done" ? "yapıldı" : "yapılmadı"} olarak işaretledi`, task.groupId, viewers);
     return c.json(getBlock(db, id));
   });
 
@@ -454,7 +464,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
       { field: "part.remove", oldValue: { date: before.date, startTime: before.startTime, endTime: before.endTime }, newValue: null },
     ]);
     const task = getTask(db, taskId)!;
-    emit(c, "task.upsert", task, task.groupId);
+    emit(c, "task.upsert", task, taskViewerGroups(db, task));
     return c.json({ ok: true });
   });
 
@@ -462,7 +472,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
   const touch = (c: C, taskId: number): Task | null => {
     db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(nowIso(), taskId);
     const t = getTask(db, taskId);
-    if (t) emit(c, "task.upsert", t, t.groupId);
+    if (t) emit(c, "task.upsert", t, taskViewerGroups(db, t));
     return t;
   };
 
@@ -522,8 +532,8 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     if (!text) throw new HttpError(400, "body required");
     const res = db.prepare("INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)").run(taskId, c.get("user").id, text);
     recordHistory(db, taskId, c.get("user").id, [{ field: "comment", oldValue: null, newValue: null }]);
-    touch(c, taskId);
-    logActivity(db, c, "comment", "task", taskId, `"${shortTitle(task)}" görevine yorum yaptı`, task.groupId);
+    const updated = touch(c, taskId) ?? task;
+    logActivity(db, c, "comment", "task", taskId, `"${shortTitle(task)}" görevine yorum yaptı`, updated.groupId, taskViewerGroups(db, updated));
     return c.json(mapComment(db.prepare("SELECT * FROM comments WHERE id = ?").get(res.lastInsertRowid) as any), 201);
   });
 
@@ -538,7 +548,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     db.prepare("UPDATE comments SET body = ?, edited_at = ? WHERE id = ?").run(text, nowIso(), id);
     recordHistory(db, row.task_id, c.get("user").id, [{ field: "comment.edit", oldValue: null, newValue: null }]);
     const task = touch(c, row.task_id);
-    if (task) logActivity(db, c, "comment.edit", "task", row.task_id, `"${shortTitle(task)}" görevindeki yorumunu düzenledi`, task.groupId);
+    if (task) logActivity(db, c, "comment.edit", "task", row.task_id, `"${shortTitle(task)}" görevindeki yorumunu düzenledi`, task.groupId, taskViewerGroups(db, task));
     return c.json(mapComment(db.prepare("SELECT * FROM comments WHERE id = ?").get(id) as any));
   });
 
@@ -550,7 +560,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     db.prepare("DELETE FROM comments WHERE id = ?").run(id);
     recordHistory(db, row.task_id, c.get("user").id, [{ field: "comment.remove", oldValue: null, newValue: null }]);
     const task = touch(c, row.task_id);
-    if (task) logActivity(db, c, "comment.remove", "task", row.task_id, `"${shortTitle(task)}" görevindeki yorumunu sildi`, task.groupId);
+    if (task) logActivity(db, c, "comment.remove", "task", row.task_id, `"${shortTitle(task)}" görevindeki yorumunu sildi`, task.groupId, taskViewerGroups(db, task));
     return c.json({ ok: true });
   });
 

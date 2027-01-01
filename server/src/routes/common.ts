@@ -15,7 +15,9 @@ export class HttpError extends Error {
   }
 }
 
-export function emit<T>(c: C, type: ServerEventType, data: T, groupId?: number | null): void {
+export type TargetGroups = number | number[] | null | undefined;
+
+export function emit<T>(c: C, type: ServerEventType, data: T, groupId?: TargetGroups): void {
   broadcast(type, data, c.get("user").id, c.get("clientId"), groupId ?? c.get("groupId"));
 }
 
@@ -26,15 +28,17 @@ export function logActivity(
   entity: string,
   entityId: number | null,
   summary: string,
-  groupId?: number | null,
+  groupId?: TargetGroups,
+  broadcastGroups?: TargetGroups,
 ): void {
-  const targetGroupId = groupId ?? c.get("groupId");
+  const storeGroupId = Array.isArray(groupId) ? (groupId[0] ?? c.get("groupId")) : (groupId ?? c.get("groupId"));
+  const targetGroups = broadcastGroups !== undefined ? (broadcastGroups ?? storeGroupId) : (groupId ?? c.get("groupId"));
   const res = db
     .prepare("INSERT INTO activity (user_id, action, entity, entity_id, summary, group_id) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(c.get("user").id, action, entity, entityId, summary, targetGroupId);
-  db.prepare("DELETE FROM activity WHERE group_id = ? AND id <= ?").run(targetGroupId, Number(res.lastInsertRowid) - 1000);
+    .run(c.get("user").id, action, entity, entityId, summary, storeGroupId);
+  db.prepare("DELETE FROM activity WHERE group_id = ? AND id <= ?").run(storeGroupId, Number(res.lastInsertRowid) - 1000);
   const row = db.prepare("SELECT * FROM activity WHERE id = ?").get(res.lastInsertRowid);
-  broadcast("activity", mapActivity(row as any), c.get("user").id, null, targetGroupId);
+  broadcast("activity", mapActivity(row as any), c.get("user").id, null, targetGroups);
 }
 
 export async function body(c: C): Promise<Record<string, any>> {

@@ -9,6 +9,7 @@ import { canAccessRecord } from "../domain/authz.ts";
 import { minutesLost } from "../domain/focus.ts";
 import { computeFocusStats } from "../domain/focusStats.ts";
 import { addDays, localToUtc, today } from "../domain/time.ts";
+import { taskViewerGroups, userGroupIds } from "../domain/visibility.ts";
 import { broadcast } from "../realtime/hub.ts";
 import { body, HttpError, idParam, logActivity, shortTitle, v, type C } from "./common.ts";
 
@@ -19,8 +20,14 @@ const MAX_SPAN_MS = 16 * 3_600_000;
 
 type Row = Record<string, any>;
 
-export function emitFocus(userId: number, live: unknown, by: number | null, clientId: string | null): void {
-  broadcast("focus.changed", { userId, live }, by, clientId);
+export function emitFocus(
+  userId: number,
+  live: unknown,
+  by: number | null,
+  clientId: string | null,
+  groupIds?: number[],
+): void {
+  broadcast("focus.changed", { userId, live }, by, clientId, groupIds);
 }
 
 function taskIdOrNull(db: DB, userId: number, x: unknown): number | null {
@@ -191,16 +198,18 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     if (!r) throw new HttpError(404, "no running session");
     return loadSession(db, r);
   };
+  const notifyFocus = (userId: number, live: unknown, by: number | null, clientId: string | null) =>
+    emitFocus(userId, live, by, clientId, userGroupIds(db, userId));
   const changed = (c: C) => {
     const live = liveOf(db, me(c));
-    emitFocus(me(c), live, me(c), c.get("clientId"));
+    notifyFocus(me(c), live, me(c), c.get("clientId"));
     const r = activeRow(db, me(c));
     return r ? loadSession(db, r) : null;
   };
 
   app.get("/focus/current", (c) => {
     const moved = settle(db, me(c));
-    if (moved) emitFocus(me(c), liveOf(db, me(c)), me(c), null);
+    if (moved) notifyFocus(me(c), liveOf(db, me(c)), me(c), null);
     const r = activeRow(db, me(c));
     return c.json(r ? loadSession(db, r) : null);
   });
@@ -255,7 +264,8 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
       return sid;
     });
     const task = activeTaskId ? getTask(db, activeTaskId) : null;
-    logActivity(db, c, "focus.start", "focus", id, task ? `"${shortTitle(task)}" için odak oturumu başlattı` : "odak oturumu başlattı");
+    const focusViewers = task ? taskViewerGroups(db, task) : userGroupIds(db, c.get("user").id);
+    logActivity(db, c, "focus.start", "focus", id, task ? `"${shortTitle(task)}" için odak oturumu başlattı` : "odak oturumu başlattı", task?.groupId ?? c.get("groupId"), focusViewers);
     return c.json(changed(c), 201);
   });
 
@@ -372,7 +382,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     });
     const done = loadSession(db, sessionRow(db, s.id)!);
     logActivity(db, c, "focus.finish", "focus", s.id, `${Math.round(done.workMs / 60_000)} dk odaklandı`);
-    emitFocus(me(c), null, me(c), c.get("clientId"));
+    notifyFocus(me(c), null, me(c), c.get("clientId"));
     return c.json(done);
   });
 
@@ -391,7 +401,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
       ).run(reason, at, at, s.id);
     });
     logActivity(db, c, "focus.cancel", "focus", s.id, "odak oturumunu iptal etti");
-    emitFocus(me(c), null, me(c), c.get("clientId"));
+    notifyFocus(me(c), null, me(c), c.get("clientId"));
     return c.json(loadSession(db, sessionRow(db, s.id)!));
   });
 
@@ -520,7 +530,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
       db.prepare("UPDATE focus_sessions SET stop_resolved = 1, updated_at = ? WHERE id = ?").run(nowIso(), id);
       dropUnusedRounds(db, id);
     });
-    emitFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
+    notifyFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
     return c.json(loadSession(db, sessionRow(db, id)!));
   });
 
@@ -550,7 +560,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     const res = db
       .prepare("INSERT INTO break_activities (user_id, category, name, habit_id) VALUES (?, ?, ?, ?)")
       .run(me(c), category, name, habitOrNull(me(c), b.habitId));
-    broadcast("focus.changed", { userId: me(c), live: liveOf(db, me(c)), activities: true }, me(c), c.get("clientId"));
+    broadcast("focus.changed", { userId: me(c), live: liveOf(db, me(c)), activities: true }, me(c), c.get("clientId"), userGroupIds(db, me(c)));
     return c.json(mapActivity(db.prepare("SELECT * FROM break_activities WHERE id = ?").get(Number(res.lastInsertRowid)) as Row), 201);
   });
 
@@ -566,7 +576,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     }
     if ("habitId" in b) db.prepare("UPDATE break_activities SET habit_id = ? WHERE id = ?").run(habitOrNull(me(c), b.habitId), id);
     if ("archived" in b) db.prepare("UPDATE break_activities SET archived = ? WHERE id = ?").run(b.archived ? 1 : 0, id);
-    broadcast("focus.changed", { userId: me(c), live: liveOf(db, me(c)), activities: true }, me(c), c.get("clientId"));
+    broadcast("focus.changed", { userId: me(c), live: liveOf(db, me(c)), activities: true }, me(c), c.get("clientId"), userGroupIds(db, me(c)));
     return c.json(mapActivity(db.prepare("SELECT * FROM break_activities WHERE id = ?").get(id) as Row));
   });
 
@@ -577,7 +587,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     const used = db.prepare("SELECT 1 FROM focus_segments WHERE break_activity_id = ? LIMIT 1").get(id);
     if (used) db.prepare("UPDATE break_activities SET archived = 1 WHERE id = ?").run(id);
     else db.prepare("DELETE FROM break_activities WHERE id = ?").run(id);
-    broadcast("focus.changed", { userId: me(c), live: liveOf(db, me(c)), activities: true }, me(c), c.get("clientId"));
+    broadcast("focus.changed", { userId: me(c), live: liveOf(db, me(c)), activities: true }, me(c), c.get("clientId"), userGroupIds(db, me(c)));
     return c.json({ ok: true, archived: !!used });
   });
 
@@ -618,7 +628,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     db.prepare("INSERT OR IGNORE INTO focus_prefs (user_id) VALUES (?)").run(me(c));
     if ("checkMin" in b) db.prepare("UPDATE focus_prefs SET check_min = ? WHERE user_id = ?").run(v.int(b.checkMin, "checkMin", 30, 480, false), me(c));
     const r = db.prepare("SELECT * FROM focus_prefs WHERE user_id = ?").get(me(c)) as Row;
-    emitFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
+    notifyFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
     return c.json({ shareStats: true, checkMin: r.check_min });
   });
 
@@ -648,7 +658,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     const to = v.date(c.req.query("to"), "to") ?? from;
     if (to < from) throw new HttpError(400, "to before from");
     if (Date.parse(to) - Date.parse(from) > 62 * 86_400_000) throw new HttpError(400, "range too long");
-    if (settle(db, me(c))) emitFocus(me(c), liveOf(db, me(c)), me(c), null);
+    if (settle(db, me(c))) notifyFocus(me(c), liveOf(db, me(c)), me(c), null);
     const out: FocusRange = focusRange(db, me(c), from, to);
     return c.json(out);
   });
@@ -675,7 +685,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
       return sid;
     });
     logActivity(db, c, "focus.add", "focus", id, "çalışma süresi ekledi");
-    emitFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
+    notifyFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
     return c.json(loadSession(db, sessionRow(db, id)!), 201);
   });
 
@@ -698,7 +708,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
       }
       refreshBounds(db, seg.session_id);
     });
-    emitFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
+    notifyFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
     return c.json(loadSession(db, sessionRow(db, seg.session_id)!));
   });
 
@@ -713,7 +723,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
       db.prepare("DELETE FROM focus_segments WHERE id = ?").run(id);
       refreshBounds(db, seg.session_id);
     });
-    emitFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
+    notifyFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
     return c.json(loadSession(db, sessionRow(db, seg.session_id)!));
   });
 
@@ -725,7 +735,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     const b = await body(c);
     if ("note" in b) db.prepare("UPDATE focus_rounds SET note = ? WHERE id = ?").run(v.str(b.note ?? "", "note", 2000) || null, id);
     if ("lostMin" in b) db.prepare("UPDATE focus_rounds SET lost_min = ? WHERE id = ?").run(v.int(b.lostMin, "lostMin", 0, 600, false), id);
-    emitFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
+    notifyFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
     return c.json(loadSession(db, sessionRow(db, round.session_id)!));
   });
 
@@ -734,7 +744,7 @@ export function focusRoutes(db: DB): Hono<AppEnv> {
     ownFinished(db, c, id);
     db.prepare("DELETE FROM focus_sessions WHERE id = ?").run(id);
     logActivity(db, c, "focus.delete", "focus", id, "bir çalışma kaydını sildi");
-    emitFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
+    notifyFocus(me(c), liveOf(db, me(c)), me(c), c.get("clientId"));
     return c.json({ ok: true });
   });
 

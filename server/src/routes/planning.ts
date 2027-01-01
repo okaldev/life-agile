@@ -3,9 +3,10 @@ import { Hono } from "hono";
 import type { PlanningStep } from "../../../shared/types.ts";
 import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
-import { getSprint, getSprintByStatus, listSprints, listTasks, mapRetro } from "../db/repo.ts";
+import { getRule, getSprint, getSprintByStatus, listSprints, listTasks, mapRetro } from "../db/repo.ts";
 import { sprintFocus } from "../db/focus.ts";
 import { canAccessRecord, sameGroup } from "../domain/authz.ts";
+import { groupAndPersonalHubs, recurringViewerGroups, taskViewerGroupsBatch } from "../domain/visibility.ts";
 import { computeMetrics, sprintReport } from "../domain/metrics.ts";
 import {
   cancelPlanning,
@@ -35,7 +36,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     emit(c, "sprint.changed", {
       activeSprint: getSprintByStatus(db, "active", gid),
       plannedSprint: getSprintByStatus(db, "planned", gid),
-    });
+    }, groupAndPersonalHubs(db, gid));
   };
 
   const wrap = <T>(fn: () => T): T => {
@@ -98,7 +99,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     const sprint = wrap(() => startPlanning(db, undefined, gid));
     if (!had) logActivity(db, c, "planning", "sprint", sprint.id, `Sprint ${sprint.number} planlamasını başlattı`);
     broadcastAll(c);
-    emit(c, "planning.changed", { refresh: true });
+    emit(c, "planning.changed", { refresh: true }, groupAndPersonalHubs(db, c.get("groupId")));
     return c.json(sprint);
   });
 
@@ -106,7 +107,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     const step = (await body(c)).step as PlanningStep;
     const sprint = wrap(() => setStep(db, step, c.get("groupId")));
     broadcastAll(c);
-    emit(c, "planning.changed", { refresh: true });
+    emit(c, "planning.changed", { refresh: true }, groupAndPersonalHubs(db, c.get("groupId")));
     logActivity(db, c, "planning", "sprint", sprint.id, `Planlama: ${STEP_TR[step]} adımına geçti`);
     return c.json(sprint);
   });
@@ -119,16 +120,18 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     if (!canAccessRecord(db, c.get("user").id, "recurringRule", ruleId)) throw new HttpError(404, "not found");
     const sp = v.points(b.sp, "sp");
     const ids = setRecurringSp(db, planned.id, ruleId, sp);
-    for (const t of listTasks(db, `t.id IN (${ids.map(() => "?").join(",") || "NULL"})`, ...ids))
-      emit(c, "task.upsert", t);
-    emit(c, "recurring.changed", { refresh: true });
+    const changedTasks = listTasks(db, `t.id IN (${ids.map(() => "?").join(",") || "NULL"})`, ...ids);
+    const viewers = taskViewerGroupsBatch(db, changedTasks);
+    for (const t of changedTasks) emit(c, "task.upsert", t, viewers.get(t.id));
+    const rule = getRule(db, ruleId);
+    emit(c, "recurring.changed", { refresh: true }, rule ? recurringViewerGroups(db, rule) : undefined);
     return c.json({ ok: true });
   });
 
   app.post("/planning/cancel", (c) => {
     cancelPlanning(db, c.get("groupId"));
     broadcastAll(c);
-    emit(c, "planning.changed", { refresh: true });
+    emit(c, "planning.changed", { refresh: true }, groupAndPersonalHubs(db, c.get("groupId")));
     logActivity(db, c, "planning", "sprint", null, "Planlamayı iptal etti");
     return c.json({ ok: true });
   });
@@ -136,7 +139,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
   app.post("/planning/schedule", (c) => {
     const sprint = wrap(() => schedulePlanning(db, undefined, c.get("groupId")));
     broadcastAll(c);
-    emit(c, "planning.changed", { refresh: true });
+    emit(c, "planning.changed", { refresh: true }, groupAndPersonalHubs(db, c.get("groupId")));
     logActivity(db, c, "planning", "sprint", sprint.id, `Sprint ${sprint.number} planlandı, ${sprint.startDate} 00:00'da başlayacak`);
     return c.json(sprint);
   });
@@ -144,7 +147,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
   app.post("/planning/finish", (c) => {
     const sprint = wrap(() => finishPlanning(db, c.get("groupId")));
     broadcastAll(c);
-    emit(c, "planning.changed", { refresh: true });
+    emit(c, "planning.changed", { refresh: true }, groupAndPersonalHubs(db, c.get("groupId")));
     logActivity(db, c, "planning", "sprint", sprint.id, `Sprint ${sprint.number} başladı`);
     return c.json(sprint);
   });
@@ -172,7 +175,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
       throw new HttpError(400, "unknown task");
     if (!db.prepare("UPDATE retro_items SET task_id = ? WHERE id = ?").run(taskId, id).changes) throw new HttpError(404, "not found");
     const item = mapRetro(db.prepare("SELECT * FROM retro_items WHERE id = ?").get(id) as any);
-    emit(c, "retro.upsert", item);
+    emit(c, "retro.upsert", item, groupAndPersonalHubs(db, retroGroup?.group_id));
     return c.json(item);
   });
 
@@ -188,15 +191,18 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
       .prepare("INSERT INTO retro_items (sprint_id, user_id, kind, text, group_id) VALUES (?, ?, ?, ?, ?)")
       .run(sprintId, c.get("user").id, b.kind, text, sprintRow?.group_id ?? null);
     const item = mapRetro(db.prepare("SELECT * FROM retro_items WHERE id = ?").get(res.lastInsertRowid) as any);
-    emit(c, "retro.upsert", item);
+    emit(c, "retro.upsert", item, groupAndPersonalHubs(db, sprintRow?.group_id));
     return c.json(item, 201);
   });
 
   app.delete("/retro/items/:id", (c) => {
     const id = idParam(c);
     if (!canAccessRecord(db, c.get("user").id, "retroItem", id)) throw new HttpError(404, "not found");
+    const retroGroup = db
+      .prepare("SELECT s.group_id FROM retro_items ri JOIN sprints s ON s.id = ri.sprint_id WHERE ri.id = ?")
+      .get(id) as { group_id: number | null } | undefined;
     db.prepare("DELETE FROM retro_items WHERE id = ?").run(id);
-    emit(c, "retro.delete", { id });
+    emit(c, "retro.delete", { id }, groupAndPersonalHubs(db, retroGroup?.group_id));
     return c.json({ ok: true });
   });
 
