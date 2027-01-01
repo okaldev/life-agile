@@ -19,7 +19,7 @@ The new-task form fills the category and story points from the title and descrip
 When `OPENROUTER_API_KEY` is set, the app uses OpenRouter free models (`OPENROUTER_MODEL`, default `openrouter/free`, and `OPENROUTER_EMBED_MODEL`, default `nvidia/nemotron-3.5-embed-1b:free`). Otherwise, when `GEMINI_API_KEY` is set, it uses Gemini (`GEMINI_MODEL` and `GEMINI_EMBED_MODEL`).
 
 1. **Vectors.** Each task's text (title, then the start of the description) has a 256-number vector from the active embedding model, stored normalized in `task_embeddings` with a hash of the text and the model id. A background job embeds missing or changed tasks shortly after start and every 2 minutes; each suggestion also starts a catch-up run.
-2. **Similar tasks.** The text of the new task is embedded (one call) and compared by dot product with all stored vectors of tasks that have a category or SP (not cancelled). The 5 best, one per title, are the examples.
+2. **Similar tasks.** The text of the new task is embedded (one call) and compared by dot product with stored vectors of tasks in the active workspace (plus legacy `group_id IS NULL`) that have a valid workspace category or SP (not cancelled). The 5 best, one per title, are the examples.
 3. **Choice.** The active chat model gets the new task and the 5 examples ("title → category, SP"). The response is constrained to JSON with an existing (not archived) category name or `YOK`, an allowed SP (0, 0.5, 1, 2, 3, 4, 5), and an optional `newCategory`. Any value outside the allowed lists is dropped.
    It may also give `newCategory`: a more specific new category name when the chosen category is only a broad or loose fit (for example "Uçak bileti al" → Finans, and "Seyahat" as a new option). A "new" name that already exists is treated as that category.
 4. **Consistency.** There is no separate learning. A corrected task is saved with the corrected values, so it becomes an example for the next similar task.
@@ -32,16 +32,23 @@ Similar past tasks by shared word stems (Turkish folding, first 5 letters, IDF w
 
 ## Category ideas (Settings → Kategoriler → "Kategori öner")
 
-- `POST /api/categories/suggest` sends the existing categories and up to 200 recent task titles with their categories to Gemini and asks for 0–5 new categories that would each group at least 3 tasks.
-- Ideas that already exist or match fewer than 2 real tasks are dropped. Each idea shows a reason and its tasks with "Ekle", "Ekle ve N görevi taşı" and "Yok say". Nothing is added by itself.
+- `POST /api/categories/suggest` sends only the active workspace's existing categories and up to 200 recent task titles (plus legacy `group_id IS NULL`) with their workspace categories to the active AI provider and asks for 0–5 new categories that would each group at least 3 tasks.
+- Ideas that already exist in the active workspace or match fewer than 2 real tasks are dropped. Each idea shows a reason and its tasks with "Ekle", "Ekle ve N görevi taşı" and "Yok say". Nothing is added by itself.
 - Needs `OPENROUTER_API_KEY` or `GEMINI_API_KEY` (409 without either).
+
+## Workspace isolation
+
+- All suggestion endpoints (`POST /api/suggest`, `POST /api/categories/suggest`, MCP `suggest_task_metadata`) scope task history, vector similarity (`nearestTasks`), epic matching (`suggestEpicId`), category lists, external AI prompts, and the in-memory cache strictly to the active workspace (`groupId`), while remaining compatible with legacy `group_id IS NULL` rows.
+- Even when a user belongs to several workspaces, suggestions in one workspace never pull tasks, categories, epics, or cached answers from another workspace.
+- Stale cross-workspace `category_id` or `epic_id` references on tasks are ignored in SQL so foreign categories or tasks are never suggested or sent to external AI providers.
+- Passing an inaccessible `taskId` to `POST /api/suggest` (or `suggest_task_metadata`) returns `404 not found` (`canAccessRecord`).
 
 ## Using few Gemini calls
 
 Google counts every embedded text as one request, also inside one batch request (a batch of 100 texts = 100 requests). A single `embedContent` with several texts returns one shared vector, and the async Batch API is not on the free tier, so the app sends fewer texts instead:
 
 1. **Stored vector:** the task view uses the task's vector from `task_embeddings` when its text has not changed (no embedding call).
-2. **Cache:** answers are kept in memory for 24 h (max 500), keyed by the word stems (any order), the task id, and a data version (tasks with a category or SP, and the categories). A correction or a new category changes the version, so it is seen at once. Fallback answers are not cached.
+2. **Cache:** answers are kept in memory for 24 h (max 500), keyed by the active workspace id, the task id, the word stems (any order), and a workspace data version (tasks with a category or SP, and categories in that workspace). A correction or a new category changes the version, so it is seen at once. Fallback answers are not cached.
 3. **Typing:** the form waits 1 s after the last change (2 s while there is only one word). The task view asks once when it opens.
 4. **Same task:** when the most similar past task has cosine ≥ 0.95, its category and SP are used directly (`source: "history"`), with no Flash Lite call.
 5. **Background vectors:** batches of at most 90 texts and only as many as the quota allows; the rest waits for the next run (every 2 minutes).

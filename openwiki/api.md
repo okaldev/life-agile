@@ -94,9 +94,9 @@ Workspace authorization: explicit non-member `groupId` values (`X-Group-Id` head
 
 | Method | Path |
 |---|---|
-| POST | `/api/suggest` `{title, description, taskId?}` → `{categoryId, newCategory, sp, source: 'local'|'gemini'|'none', basedOn: string[]}` ([suggest.md](suggest.md)) |
-| GET | `/api/suggest/usage` → `{enabled, day, text: {used, limit}, embed: {used, limit}}` (today's Gemini calls, Pacific day) |
-| POST | `/api/categories/suggest` → `[{name, reason, tasks: [{id, title, categoryId}]}]`; 409 without `GEMINI_API_KEY` |
+| POST | `/api/suggest` `{title, description, taskId?}` → `{categoryId, newCategory, sp, epicId?, source, basedOn: string[]}` scoped to active workspace (+ legacy `group_id IS NULL`); returns 404 for inaccessible `taskId` ([suggest.md](suggest.md)) |
+| GET | `/api/suggest/usage` → `{enabled, provider, day, text: {used, limit}, embed: {used, limit}}` (today's AI calls, Pacific day) |
+| POST | `/api/categories/suggest` → `[{name, reason, tasks: [{id, title, categoryId}]}]` scoped to active workspace (+ legacy `group_id IS NULL`); 409 without AI key, 403 without Premium |
 | GET/POST | `/api/categories` |
 | PATCH | `/api/categories/:id` |
 | GET/POST | `/api/recurring` |

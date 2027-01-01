@@ -5,22 +5,43 @@ import { isPremiumEmail, type Config } from "../config.ts";
 import type { DB } from "../db/db.ts";
 import { listCategories } from "../db/repo.ts";
 import { createHash } from "node:crypto";
+import { canAccessRecord } from "../domain/authz.ts";
 import { activeEmbedModel, embedTexts, nearestTasks, storedVector, syncEmbeddings, taskText } from "../domain/embeddings.ts";
 import { usage } from "../domain/quota.ts";
 import { EMPTY, findCategory, fold, stems, suggestLocal, words, type HistoryItem, type Suggestion } from "../domain/suggest.ts";
 import { geminiJson, openrouterJson, suggestGemini, suggestOpenRouter, type Example } from "../domain/suggestGemini.ts";
 import { body, HttpError, v } from "./common.ts";
 
-/** Recent tasks with a category or points; one row per title so recurring copies do not dominate. */
-function history(db: DB, excludeId: number | null = null): HistoryItem[] {
+/** Recent workspace tasks (plus legacy NULL group_id) with a workspace category or points; one row per title. */
+function history(db: DB, groupId: number, excludeId: number | null = null): HistoryItem[] {
+  const ex = excludeId ?? 0;
   const rows = db
     .prepare(
-      `SELECT title, description, category_id, points FROM tasks
-       WHERE cancelled_at IS NULL AND (category_id IS NOT NULL OR points IS NOT NULL) AND id != ?
-       AND id IN (SELECT max(id) FROM tasks GROUP BY lower(title))
-       ORDER BY id DESC LIMIT 600`,
+      `SELECT t.title, t.description, c.id AS category_id, t.points
+       FROM tasks t
+       LEFT JOIN categories c ON c.id = t.category_id AND (c.group_id = ? OR c.group_id IS NULL)
+       WHERE t.cancelled_at IS NULL
+         AND (t.group_id = ? OR t.group_id IS NULL)
+         AND (c.id IS NOT NULL OR t.points IS NOT NULL)
+         AND t.id != ?
+         AND t.id IN (
+           SELECT max(t2.id)
+           FROM tasks t2
+           LEFT JOIN categories c2 ON c2.id = t2.category_id AND (c2.group_id = ? OR c2.group_id IS NULL)
+           WHERE t2.cancelled_at IS NULL
+             AND (t2.group_id = ? OR t2.group_id IS NULL)
+             AND (c2.id IS NOT NULL OR t2.points IS NOT NULL)
+             AND t2.id != ?
+           GROUP BY lower(t2.title)
+         )
+       ORDER BY t.id DESC LIMIT 600`,
     )
-    .all(excludeId ?? 0) as { title: string; description: string; category_id: number | null; points: number | null }[];
+    .all(groupId, groupId, ex, groupId, groupId, ex) as {
+    title: string;
+    description: string;
+    category_id: number | null;
+    points: number | null;
+  }[];
   return rows.map((r) => ({ title: r.title, description: r.description ?? "", categoryId: r.category_id, sp: r.points }));
 }
 
@@ -40,15 +61,15 @@ const CACHE_MS = 24 * 3600_000;
  * Answers for the same words (stems, any order) on the same data. The data part changes when a task with a
  * category or SP, or a category, changes, so a correction is seen at once.
  */
-function cacheKey(db: DB, title: string, description: string, taskId: number | null): string {
+function cacheKey(db: DB, groupId: number, title: string, description: string, taskId: number | null): string {
   const data = db
     .prepare(
-      `SELECT (SELECT count(*) || ':' || coalesce(max(updated_at), '') FROM tasks WHERE category_id IS NOT NULL OR points IS NOT NULL)
-         || '|' || (SELECT group_concat(id || name || archived, ',') FROM categories) AS v`,
+      `SELECT (SELECT count(*) || ':' || coalesce(max(updated_at), '') FROM tasks WHERE (group_id = ? OR group_id IS NULL) AND (category_id IS NOT NULL OR points IS NOT NULL))
+         || '|' || (SELECT coalesce(group_concat(id || name || archived, ','), '') FROM categories WHERE group_id = ? OR group_id IS NULL) AS v`,
     )
-    .get() as { v: string };
+    .get(groupId, groupId) as { v: string };
   const words = stems(`${title} ${description}`).sort().join(" ");
-  return createHash("sha1").update(`${taskId ?? ""}|${words}|${data.v}`).digest("hex");
+  return createHash("sha1").update(`${groupId}|${taskId ?? ""}|${words}|${data.v}`).digest("hex");
 }
 
 /** Suggests the best-matching open epic for a task by stem overlap against open epics and their tasks. */
@@ -71,8 +92,12 @@ function suggestEpicId(db: DB, title: string, description: string, groupId: numb
   const epicIds = epics.map((e) => e.id);
   const ph = epicIds.map(() => "?").join(",");
   const epicTasks = db
-    .prepare(`SELECT epic_id, title, description FROM tasks WHERE cancelled_at IS NULL AND epic_id IN (${ph}) AND id != ? ORDER BY id DESC LIMIT 300`)
-    .all(...epicIds, excludeId ?? 0) as { epic_id: number; title: string; description: string }[];
+    .prepare(
+      `SELECT epic_id, title, description FROM tasks
+       WHERE cancelled_at IS NULL AND (group_id = ? OR group_id IS NULL) AND epic_id IN (${ph}) AND id != ?
+       ORDER BY id DESC LIMIT 300`,
+    )
+    .all(groupId, ...epicIds, excludeId ?? 0) as { epic_id: number; title: string; description: string }[];
 
   for (const t of epicTasks) {
     const tStems = new Set(stems(`${t.title} ${t.description ?? ""}`));
@@ -112,16 +137,18 @@ export function suggestRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const description = v.str(b.description ?? "", "description", 2000);
     // An existing task (task view) must not be its own example.
     const taskId = v.int(b.taskId ?? null, "taskId", 1, 1e9);
+    if (taskId != null && !canAccessRecord(db, c.get("user").id, "task", taskId)) throw new HttpError(404, "not found");
     if (words(`${title} ${description}`).length === 0) return c.json(EMPTY);
     const gid = c.get("groupId");
-    const categories = listCategories(db);
+    const categories = listCategories(db, gid);
     const epicId = suggestEpicId(db, title, description, gid, taskId);
     const withEpic = (s: Suggestion): Suggestion => (epicId != null && s.epicId == null ? { ...s, epicId, source: s.source === "none" ? "local" : s.source } : s);
-    const local = withEpic(suggestLocal(title, description, history(db, taskId), categories));
+    const hist = history(db, gid, taskId);
+    const local = withEpic(suggestLocal(title, description, hist, categories));
     const embedModel = activeEmbedModel(cfg);
     if (!provider || !embedModel) return c.json(local);
 
-    const key = cacheKey(db, title, description, taskId);
+    const key = cacheKey(db, gid, title, description, taskId);
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < CACHE_MS) return c.json(withEpic(hit.value));
 
@@ -130,41 +157,53 @@ export function suggestRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     // 1. The 5 most similar past tasks (vector search). A saved task uses its stored vector.
     const text = taskText(title, description);
     const query = (taskId ? storedVector(db, taskId, embedModel, text) : null) ?? ((await embedTexts(cfg, [text])) ?? [])[0];
-    const near = query ? nearestTasks(db, query, embedModel, 5, taskId) : [];
+    const near = query ? nearestTasks(db, query, embedModel, 5, taskId, gid) : [];
     // 2. Nearly the same task as before: use its values, no remote chat call.
     const same = near[0];
     if (same && same.score >= SAME_TASK) {
       const cat = categories.find((x) => x.id === same.categoryId && !x.archived);
-      if (cat || same.sp != null || epicId != null)
-        return c.json(remember(key, { categoryId: cat?.id ?? null, newCategory: null, sp: same.sp, epicId, source: "history", basedOn: [same.title] }));
+      if (cat || same.sp != null)
+        return c.json(withEpic(remember(key, { categoryId: cat?.id ?? null, newCategory: null, sp: same.sp, source: "history", basedOn: [same.title] })));
+      if (epicId != null)
+        return c.json({ categoryId: null, newCategory: null, sp: null, epicId, source: "history", basedOn: [same.title] });
     }
     // 3. The AI model picks from the existing lists (Premium only; non-premium users get free vector + local suggestions).
     if (!isPremiumEmail(cfg, c.get("user").email)) return c.json(local);
     const examples: Example[] = query
       ? near
       : local.basedOn.length
-        ? history(db, taskId).filter((h) => local.basedOn.includes(h.title))
+        ? hist.filter((h) => local.basedOn.includes(h.title))
         : [];
     const remote =
       provider === "openrouter"
         ? await suggestOpenRouter(cfg.openrouterApiKey, cfg.openrouterModel, title, description, categories, examples)
         : await suggestGemini(cfg.geminiApiKey, cfg.geminiModel, title, description, categories, examples);
     // Only remote AI answers are kept; a fallback is tried again next time.
-    return c.json(remote ? remember(key, withEpic(remote)) : local);
+    return c.json(remote ? withEpic(remember(key, remote)) : local);
   });
 
   /** New categories that would group several existing tasks. Needs Premium + OpenRouter or Gemini. */
   app.post("/categories/suggest", async (c) => {
     if (!provider) throw new HttpError(409, "category suggestions need OPENROUTER_API_KEY or GEMINI_API_KEY");
     if (!isPremiumEmail(cfg, c.get("user").email)) throw new HttpError(403, "premium required for AI category suggestions");
-    const categories = listCategories(db);
+    const gid = c.get("groupId");
+    const categories = listCategories(db, gid);
     const names = new Map(categories.map((x) => [x.id, x.name]));
     const tasks = db
       .prepare(
-        `SELECT id, title, category_id FROM tasks WHERE cancelled_at IS NULL
-         AND id IN (SELECT max(id) FROM tasks GROUP BY lower(title)) ORDER BY id DESC LIMIT 200`,
+        `SELECT t.id, t.title, c.id AS category_id
+         FROM tasks t
+         LEFT JOIN categories c ON c.id = t.category_id AND (c.group_id = ? OR c.group_id IS NULL)
+         WHERE t.cancelled_at IS NULL
+           AND (t.group_id = ? OR t.group_id IS NULL)
+           AND t.id IN (
+             SELECT max(id) FROM tasks
+             WHERE cancelled_at IS NULL AND (group_id = ? OR group_id IS NULL)
+             GROUP BY lower(title)
+           )
+         ORDER BY t.id DESC LIMIT 200`,
       )
-      .all() as { id: number; title: string; category_id: number | null }[];
+      .all(gid, gid, gid) as { id: number; title: string; category_id: number | null }[];
     if (tasks.length < 5) return c.json([]);
     const live = categories.filter((x) => !x.archived).map((x) => x.name);
     const systemPrompt = [

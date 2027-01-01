@@ -174,14 +174,44 @@ export interface SimilarTask {
   score: number;
 }
 
-/** The k most similar tasks that have a category or SP (not cancelled), best first. */
-export function nearestTasks(db: DB, query: Float32Array, model: string, k = 5, excludeId?: number | null): SimilarTask[] {
-  const rows = db
-    .prepare(
-      `SELECT t.id, t.title, t.category_id, t.points, e.vector FROM task_embeddings e JOIN tasks t ON t.id = e.task_id
-       WHERE e.model = ? AND t.cancelled_at IS NULL AND (t.category_id IS NOT NULL OR t.points IS NOT NULL) AND t.id != ?`,
-    )
-    .all(model, excludeId ?? 0) as { id: number; title: string; category_id: number | null; points: number | null; vector: Uint8Array }[];
+/** The k most similar tasks in the workspace (plus legacy NULL group_id) that have a category or SP (not cancelled), best first. */
+export function nearestTasks(
+  db: DB,
+  query: Float32Array,
+  model: string,
+  k = 5,
+  excludeId: number | null = null,
+  groupId: number | null = null,
+): SimilarTask[] {
+  const rows = (
+    groupId != null
+      ? db
+          .prepare(
+            `SELECT t.id, t.title, c.id AS category_id, t.points, e.vector
+             FROM task_embeddings e
+             JOIN tasks t ON t.id = e.task_id
+             LEFT JOIN categories c ON c.id = t.category_id AND (c.group_id = ? OR c.group_id IS NULL)
+             WHERE e.model = ?
+               AND t.cancelled_at IS NULL
+               AND (t.group_id = ? OR t.group_id IS NULL)
+               AND (c.id IS NOT NULL OR t.points IS NOT NULL)
+               AND t.id != ?`,
+          )
+          .all(groupId, model, groupId, excludeId ?? 0)
+      : db
+          .prepare(
+            `SELECT t.id, t.title, c.id AS category_id, t.points, e.vector
+             FROM task_embeddings e
+             JOIN tasks t ON t.id = e.task_id
+             LEFT JOIN categories c ON c.id = t.category_id AND c.group_id IS NULL
+             WHERE e.model = ?
+               AND t.cancelled_at IS NULL
+               AND t.group_id IS NULL
+               AND (c.id IS NOT NULL OR t.points IS NOT NULL)
+               AND t.id != ?`,
+          )
+          .all(model, excludeId ?? 0)
+  ) as { id: number; title: string; category_id: number | null; points: number | null; vector: Uint8Array }[];
   const seen = new Set<string>();
   return rows
     .map((r) => ({ id: r.id, title: r.title, categoryId: r.category_id, sp: r.points, score: dot(query, fromBlob(r.vector)) }))
