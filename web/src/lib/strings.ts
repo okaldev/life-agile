@@ -68,3 +68,8 @@ export const BREAK_CATEGORY_LABEL: Record<string, string> = {
   social: "İnsanlarla",
   other: "Diğer",
 };
+
+export const RETRY_LABEL = "Tekrar dene";
+export const BOOTSTRAP_ERROR_TITLE = "Veriler yüklenemedi.";
+export const WEEK_ERROR_TITLE = "Aktif hafta yüklenemedi.";
+export const GENERIC_LOAD_ERROR = "Bağlantı kurulamadı. Tekrar deneyin.";

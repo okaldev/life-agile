@@ -1,7 +1,9 @@
 // Small shared UI pieces: avatars, person filter, SP and assignee pickers, category dot.
 import type { Category, Epic, Task, User } from "@shared/types.ts";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { RETRY_LABEL } from "@/lib/strings";
 import { cn } from "@/lib/utils";
 import { useStore, type ViewFilter } from "@/lib/store";
 
@@ -214,6 +216,27 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
       <p className="text-sm font-medium">{title}</p>
       {children}
     </div>
+  );
+}
+
+export function LoadErrorState({
+  title,
+  detail,
+  onRetry,
+  retrying,
+}: {
+  title: string;
+  detail?: string | null;
+  onRetry: () => void;
+  retrying: boolean;
+}) {
+  return (
+    <EmptyState title={title}>
+      {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+      <Button type="button" variant="outline" size="sm" onClick={onRetry} disabled={retrying}>
+        {RETRY_LABEL}
+      </Button>
+    </EmptyState>
   );
 }
 

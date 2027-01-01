@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createApp } from "../src/app.ts";
 import { createSession, seedUsers } from "../src/auth/auth.ts";
 import { loadConfig } from "../src/config.ts";
-import { openDb, type DB } from "../src/db/db.ts";
+import { migrate, openDb, type DB } from "../src/db/db.ts";
 import { migration40 } from "../src/db/migration40.ts";
 import { getSprint, getSprintByStatus, getTask, listSprints, listTasks, setAssignees } from "../src/db/repo.ts";
 import { ensureAllWeeks, ensureCurrentWeek, schedulePlanning, setStep, startPlanning } from "../src/domain/sprint.ts";
@@ -271,9 +271,13 @@ test("pre-planned sprint activation (both scheduled and open in planning) preser
 });
 
 test("server offline catch-up across 1 week and multiple skipped weeks (with and without intermediate planned sprint)", () => {
+  // Intent (M1): "skipped week transitions completed" means closing expired sprints and carrying
+  // open work forward to the current week, NOT inserting empty "ghost" rows for fully skipped weeks.
+  // Existing intermediate planned sprints are still processed chronologically.
+  // This policy is isolated in transitionDueWeeks (sprint.ts); the final product decision is pending.
   const { db, alice, carol, wsA, wsB } = setupWorkspaces();
 
-  // Case 1 (wsA): offline 3 weeks WITHOUT any planned sprint (Nov 9 -> Dec 2).
+  // Case 1 (wsA): offline 3 weeks WITHOUT any planned sprint (Nov 9 -> Dec 2; Nov 16 and Nov 23 skipped).
   const ruleA = Number(
     db.prepare("INSERT INTO recurring_rules (title, freq, group_id) VALUES ('A daily', 'daily', ?)").run(wsA).lastInsertRowid,
   );
@@ -289,10 +293,14 @@ test("server offline catch-up across 1 week and multiple skipped weeks (with and
   assert.equal(getSprint(db, a1.id)!.status, "closed");
   assert.equal(getTask(db, aOpen)!.sprintId, catchA.sprint.id);
   assert.equal(getTask(db, aOpen)!.carriedFromSprintId, a1.id);
-  assert.equal(listSprints(db, wsA).length, 2); // no ghost intermediate weeks invented
+  // No intermediate ghost weeks (2026-11-16 or 2026-11-23) exist.
+  assert.deepEqual(
+    listSprints(db, wsA).map((s) => s.startDate),
+    ["2026-11-09", "2026-11-30"],
+  );
   assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", catchA.sprint.id, ruleA).length, 7);
 
-  // Case 2 (wsB): offline 3 weeks WITH an intermediate planned sprint (b1: Nov 9, b2 planned: Nov 16, wake up Dec 2).
+  // Case 2 (wsB): offline 3 weeks WITH an intermediate planned sprint (b1: Nov 9, b2 planned: Nov 16, Nov 23 skipped, wake up Dec 2).
   const ruleB = Number(
     db.prepare("INSERT INTO recurring_rules (title, freq, group_id) VALUES ('B daily', 'daily', ?)").run(wsB).lastInsertRowid,
   );
@@ -310,9 +318,13 @@ test("server offline catch-up across 1 week and multiple skipped weeks (with and
   assert.equal(catchB.rolledOver, true);
   assert.equal(catchB.sprint.startDate, "2026-11-30");
   assert.equal(catchB.sprint.endDate, "2026-12-06");
-  // Both b1 and b2 preserved and closed cleanly in chronological order.
+  // Both b1 and b2 preserved and closed cleanly in chronological order; no ghost week for 2026-11-23.
   assert.equal(getSprint(db, b1.id)!.status, "closed");
   assert.equal(getSprint(db, b2.id)!.status, "closed");
+  assert.deepEqual(
+    listSprints(db, wsB).map((s) => s.startDate),
+    ["2026-11-09", "2026-11-16", "2026-11-30"],
+  );
   // Unfinished recurring occurrences in both b1 and b2 are marked missed.
   const b2Rec = listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", b2.id, ruleB);
   assert.equal(b2Rec.length, 7);
@@ -421,33 +433,228 @@ test("multi-workspace isolation (#320): independent rollover, group_id activity,
   assert.ok(!startPushes.includes(`sprint-start:${activeB.id}:${bob}`));
 });
 
-test("migration 40 is idempotent and safely skips unique index if legacy duplicates exist", () => {
-  const db = openDb(":memory:");
-  // Index created on clean DB.
-  const idx = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'sprints_group_start_date'")
-    .get() as { name: string } | undefined;
-  assert.equal(idx?.name, "sprints_group_start_date");
+test("migration 40: normal path creates index and records v40; duplicates warn, stay at v39, retry, and finish once resolved", () => {
+  const hasIndex = (db: DB) =>
+    !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sprints_group_start_date'").get();
+  const schemaVersion = (db: DB) =>
+    (db.prepare("SELECT version FROM schema_version").get() as { version: number }).version;
 
-  // Re-running migration40 is idempotent.
-  migration40(db);
-  migration40(db);
+  // 1. Normal path: clean DB creates unique index and records version 40.
+  const db = openDb(":memory:");
+  assert.equal(hasIndex(db), true);
+  assert.equal(schemaVersion(db), 40);
+
+  // Re-running migration40 / migrate is idempotent.
+  assert.equal(migration40(db), true);
+  migrate(db);
+  assert.equal(schemaVersion(db), 40);
 
   // Duplicate (group_id, start_date) is rejected by the index.
   const gid = Number(db.prepare("INSERT INTO groups (name, kind, is_personal) VALUES ('W', 'shared', 0)").run().lastInsertRowid);
-  db.prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (1, '2026-11-16', '2026-11-22', 'active', ?)").run(gid);
+  const s1Id = Number(
+    db
+      .prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (1, '2026-11-16', '2026-11-22', 'active', ?)")
+      .run(gid).lastInsertRowid,
+  );
   assert.throws(() =>
     db
       .prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (2, '2026-11-16', '2026-11-22', 'planned', ?)")
       .run(gid),
   );
 
-  // If a pre-existing DB already has duplicates (index dropped), migration40 does not fail or delete rows.
+  // 2. Duplicate path: simulate a v39 DB containing duplicate (group_id, start_date) rows.
   db.exec("DROP INDEX sprints_group_start_date");
-  db.prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (2, '2026-11-16', '2026-11-22', 'closed', ?)").run(gid);
-  assert.doesNotThrow(() => migration40(db));
-  const count = (db.prepare("SELECT count(*) AS n FROM sprints WHERE group_id = ?").get(gid) as { n: number }).n;
-  assert.equal(count, 2);
+  db.prepare("UPDATE schema_version SET version = 39").run();
+  const s2Id = Number(
+    db
+      .prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (2, '2026-11-16', '2026-11-22', 'closed', ?)")
+      .run(gid).lastInsertRowid,
+  );
+
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    // First boot: warns with full duplicate details, leaves version 39, preserves all rows, does not create index.
+    assert.doesNotThrow(() => migrate(db));
+    assert.equal(schemaVersion(db), 39);
+    assert.equal(hasIndex(db), false);
+    assert.equal((db.prepare("SELECT count(*) AS n FROM sprints WHERE group_id = ?").get(gid) as { n: number }).n, 2);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], new RegExp(`group_id=${gid}`));
+    assert.match(warnings[0], /start_date=2026-11-16/);
+    assert.match(warnings[0], /count=2/);
+    assert.match(warnings[0], new RegExp(`sprint_ids=\\[${s1Id},${s2Id}\\]`));
+
+    // Second boot while duplicates still exist: retries and warns again, still at version 39.
+    assert.doesNotThrow(() => migrate(db));
+    assert.equal(schemaVersion(db), 39);
+    assert.equal(hasIndex(db), false);
+    assert.equal(warnings.length, 2);
+
+    // Resolve duplicate manually; next boot creates the index and advances schema_version to 40 with no warning.
+    db.prepare("UPDATE sprints SET start_date = '2026-11-09', end_date = '2026-11-15' WHERE id = ?").run(s2Id);
+    assert.doesNotThrow(() => migrate(db));
+    assert.equal(schemaVersion(db), 40);
+    assert.equal(hasIndex(db), true);
+    assert.equal(warnings.length, 2);
+
+    // 3. Partial migration path: index already exists while schema_version is 39 -> advances to 40 cleanly.
+    db.prepare("UPDATE schema_version SET version = 39").run();
+    assert.doesNotThrow(() => migrate(db));
+    assert.equal(schemaVersion(db), 40);
+    assert.equal(hasIndex(db), true);
+    assert.equal(warnings.length, 2);
+
+    // 4. Legacy v40 DB missing the index: warns while duplicates exist, creates index once duplicates are gone.
+    db.exec("DROP INDEX sprints_group_start_date");
+    db.prepare("UPDATE sprints SET start_date = '2026-11-16', end_date = '2026-11-22' WHERE id = ?").run(s2Id);
+    assert.doesNotThrow(() => migrate(db));
+    assert.equal(schemaVersion(db), 40);
+    assert.equal(hasIndex(db), false);
+    assert.equal(warnings.length, 3);
+
+    db.prepare("UPDATE sprints SET start_date = '2026-11-09', end_date = '2026-11-15' WHERE id = ?").run(s2Id);
+    assert.doesNotThrow(() => migrate(db));
+    assert.equal(schemaVersion(db), 40);
+    assert.equal(hasIndex(db), true);
+    assert.equal(warnings.length, 3);
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test("reopening closed sprint for current week preserves data, carries open work from expired sprint, scopes by group, and stays idempotent", () => {
+  const { db, alice, bob, carol, wsA, wsB } = setupWorkspaces();
+
+  const ruleId = Number(
+    db.prepare("INSERT INTO recurring_rules (title, freq, default_sp, group_id) VALUES ('Yürüyüş', 'daily', 1, ?)").run(wsA)
+      .lastInsertRowid,
+  );
+  db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(ruleId, alice);
+
+  // Previous week (2026-11-09..2026-11-15) is still active and expired by 2026-11-18.
+  const prev = ensureCurrentWeek(db, wsA, "2026-11-10").sprint;
+  db.prepare("UPDATE sprint_members SET target_sp = 9 WHERE sprint_id = ? AND user_id = ?").run(prev.id, bob);
+  const prevOpen = addTask(db, { title: "Devredecek görev", groupId: wsA, sprintId: prev.id, assignees: [alice], sp: 3 });
+  const prevDone = addTask(db, { title: "Önceki biten", groupId: wsA, sprintId: prev.id, assignees: [alice], sp: 4, status: "done" });
+  // Foreign-group task sitting on prev sprint (legacy cross-group bad data) must NOT be moved/closed by wsA rollover.
+  const foreignTask = addTask(db, { title: "Foreign task", groupId: wsB, sprintId: prev.id, assignees: [carol], sp: 2 });
+
+  // A closed sprint already exists for today's week (2026-11-16..2026-11-22) with goal, retro, task, and partial members.
+  const closedId = Number(
+    db
+      .prepare(
+        `INSERT INTO sprints (number, start_date, end_date, status, goal, closed_at, group_id)
+         VALUES (2, '2026-11-16', '2026-11-22', 'closed', 'Haftalık hedefi koru', '2026-11-16T12:00:00Z', ?)`,
+      )
+      .run(wsA).lastInsertRowid,
+  );
+  // Only Alice is a sprint_member (with frozen done_sp_snapshot); Bob is missing.
+  db.prepare("INSERT INTO sprint_members (sprint_id, user_id, target_sp, done_sp_snapshot) VALUES (?, ?, 11, 5)").run(closedId, alice);
+  const existingTask = addTask(db, { title: "Mevcut görev", groupId: wsA, sprintId: closedId, assignees: [alice], sp: 2 });
+  const retroId = Number(
+    db
+      .prepare("INSERT INTO retro_items (sprint_id, user_id, kind, text, group_id) VALUES (?, ?, 'good', 'Güzel başlangıç', ?)")
+      .run(closedId, alice, wsA).lastInsertRowid,
+  );
+  // Pre-seed one recurring occurrence on Monday so we verify existing occurrences stay and missing 6 are generated.
+  db.prepare(
+    `INSERT INTO tasks (title, sprint_id, points, date, recurring_rule_id, occurrence_date, group_id)
+     VALUES ('Yürüyüş', ?, 1, '2026-11-16', ?, '2026-11-16', ?)`,
+  ).run(closedId, ruleId, wsA);
+
+  const res = ensureCurrentWeek(db, wsA, "2026-11-18");
+  assert.equal(res.started, true);
+  assert.equal(res.rolledOver, true);
+  // Reused the closed sprint instead of pushing to 2026-11-23.
+  assert.equal(res.sprint.id, closedId);
+  assert.equal(res.sprint.startDate, "2026-11-16");
+  assert.equal(res.sprint.endDate, "2026-11-22");
+  assert.equal(res.sprint.status, "active");
+  assert.equal(res.sprint.closedAt, null);
+  assert.equal(res.sprint.goal, "Haftalık hedefi koru");
+  // Retro item and existing task preserved.
+  assert.ok(db.prepare("SELECT 1 FROM retro_items WHERE id = ? AND sprint_id = ?").get(retroId, closedId));
+  assert.equal(getTask(db, existingTask)!.sprintId, closedId);
+  // Expired active sprint closed, open wsA task carried, done task kept, foreign-group task untouched.
+  assert.equal(getSprint(db, prev.id)!.status, "closed");
+  assert.equal(getTask(db, prevOpen)!.sprintId, closedId);
+  assert.equal(getTask(db, prevOpen)!.carriedFromSprintId, prev.id);
+  assert.equal(getTask(db, prevDone)!.sprintId, prev.id);
+  assert.equal(getTask(db, foreignTask)!.sprintId, prev.id);
+  // Existing member kept targetSp and cleared doneSpSnapshot; missing member Bob added with inherited targetSp.
+  assert.equal(res.sprint.members.find((m) => m.userId === alice)!.targetSp, 11);
+  assert.equal(res.sprint.members.find((m) => m.userId === alice)!.doneSpSnapshot, null);
+  assert.equal(res.sprint.members.find((m) => m.userId === bob)!.targetSp, 9);
+  // Missing recurring occurrences generated (7 total for the week, not marked unplanned).
+  const recTasks = listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", closedId, ruleId);
+  assert.equal(recTasks.length, 7);
+  assert.ok(recTasks.every((t) => t.unplannedAt === null));
+  // No future week created.
+  assert.deepEqual(
+    listSprints(db, wsA).map((s) => s.startDate),
+    ["2026-11-09", "2026-11-16"],
+  );
+
+  // Idempotent on repeat call.
+  const again = ensureCurrentWeek(db, wsA, "2026-11-18");
+  assert.equal(again.started, false);
+  assert.equal(again.rolledOver, false);
+  assert.equal(again.sprint.id, closedId);
+});
+
+test("reopening closed sprint extends end_date only when earlier than today and picks deterministically among legacy duplicates", () => {
+  const { db, wsA, wsB } = setupWorkspaces();
+
+  // Case 1: closed sprint with end_date earlier than today (2026-11-16..2026-11-17, today is Thu 2026-11-19).
+  const shortId = Number(
+    db
+      .prepare(
+        `INSERT INTO sprints (number, start_date, end_date, status, goal, closed_at, group_id)
+         VALUES (1, '2026-11-16', '2026-11-17', 'closed', 'Kısa hafta', '2026-11-17T20:00:00Z', ?)`,
+      )
+      .run(wsA).lastInsertRowid,
+  );
+  const reopened = ensureCurrentWeek(db, wsA, "2026-11-19");
+  assert.equal(reopened.started, true);
+  assert.equal(reopened.sprint.id, shortId);
+  assert.equal(reopened.sprint.startDate, "2026-11-16");
+  assert.equal(reopened.sprint.endDate, "2026-11-22");
+  assert.equal(reopened.sprint.goal, "Kısa hafta");
+  assert.equal(reopened.sprint.closedAt, null);
+  // Does not immediately roll over on the next call.
+  const stable = ensureCurrentWeek(db, wsA, "2026-11-19");
+  assert.equal(stable.started, false);
+  assert.equal(stable.rolledOver, false);
+  assert.equal(stable.sprint.id, shortId);
+
+  // Case 2: legacy duplicates for the same (group_id, start_date) -> deterministic choice (latest end_date, highest id).
+  db.exec("DROP INDEX sprints_group_start_date");
+  const dupOldId = Number(
+    db
+      .prepare(
+        `INSERT INTO sprints (number, start_date, end_date, status, goal, closed_at, group_id)
+         VALUES (1, '2026-11-16', '2026-11-22', 'closed', 'Eski kopya', '2026-11-16T10:00:00Z', ?)`,
+      )
+      .run(wsB).lastInsertRowid,
+  );
+  const dupNewId = Number(
+    db
+      .prepare(
+        `INSERT INTO sprints (number, start_date, end_date, status, goal, closed_at, group_id)
+         VALUES (2, '2026-11-16', '2026-11-22', 'closed', 'Yeni kopya', '2026-11-16T11:00:00Z', ?)`,
+      )
+      .run(wsB).lastInsertRowid,
+  );
+  const chosen = ensureCurrentWeek(db, wsB, "2026-11-18");
+  assert.equal(chosen.started, true);
+  assert.equal(chosen.sprint.id, dupNewId);
+  assert.equal(chosen.sprint.status, "active");
+  assert.equal(getSprint(db, dupOldId)!.status, "closed");
+  assert.equal(listSprints(db, wsB).length, 2); // did not create a 3rd sprint for next week
 });
 
 test("routes ensure active week automatically: bootstrap, /sprints, /metrics, and /planning/start never see null activeSprint", async () => {

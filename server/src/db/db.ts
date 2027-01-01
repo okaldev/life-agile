@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { migration40 } from "./migration40.ts";
 import { MIGRATIONS } from "./migrations.ts";
 
 export type DB = DatabaseSync;
@@ -19,14 +20,22 @@ export function migrate(db: DB): void {
   let version = row?.version ?? 0;
   if (!row) db.prepare("INSERT INTO schema_version (version) VALUES (0)").run();
   while (version < MIGRATIONS.length) {
-    tx(db, () => {
+    const applied = tx(db, () => {
       const m = MIGRATIONS[version];
-      if (typeof m === "string") db.exec(m);
-      else m(db);
+      if (typeof m === "string") {
+        db.exec(m);
+        db.prepare("UPDATE schema_version SET version = ?").run(version + 1);
+        return true;
+      }
+      if (m(db) === false) return false;
       db.prepare("UPDATE schema_version SET version = ?").run(version + 1);
+      return true;
     });
+    if (!applied) break;
     version++;
   }
+  // If an earlier build recorded version >= 40 without creating the unique index, retry on boot.
+  if (version >= 40) migration40(db);
 }
 
 let depth = 0;

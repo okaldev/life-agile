@@ -23,11 +23,13 @@ import {
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
 import { api, getStoredGroupId, setStoredGroupId } from "./api";
 import { setAppTimeZone } from "./dates";
+import { GENERIC_LOAD_ERROR } from "./strings";
 
 export type ViewFilter = "all" | "shared" | number | `g:${number}`;
 
 export interface State {
   ready: boolean;
+  bootstrapError: string | null;
   me: User | null;
   users: User[];
   categories: Category[];
@@ -61,6 +63,7 @@ export interface State {
 
 type Action =
   | { type: "hydrate"; data: Bootstrap }
+  | { type: "bootstrapError"; error: string | null }
   | { type: "task"; task: Task }
   | { type: "taskDelete"; id: number }
   | { type: "categories"; list: Category[] }
@@ -81,6 +84,7 @@ type Action =
 
 const initial: State = {
   ready: false,
+  bootstrapError: null,
   me: null,
   users: [],
   categories: [],
@@ -128,6 +132,7 @@ function reducer(s: State, a: Action): State {
       return {
         ...s,
         ready: true,
+        bootstrapError: null,
         me: d.me,
         users: d.users,
         categories: d.categories,
@@ -155,6 +160,8 @@ function reducer(s: State, a: Action): State {
         activeGroupId,
       };
     }
+    case "bootstrapError":
+      return { ...s, bootstrapError: a.error };
     case "task":
       return { ...s, tasks: { ...s.tasks, [a.task.id]: a.task } };
     case "taskDelete": {
@@ -222,11 +229,17 @@ export function StoreProvider({ page, children }: { page: string; children: Reac
   stateRef.current = state;
 
   const reload = useCallback(async () => {
-    const data = await api.get<Bootstrap>("/api/bootstrap");
-    setAppTimeZone(data.timeZone);
-    if (data.activeGroupId) setStoredGroupId(data.activeGroupId);
-    dispatch({ type: "hydrate", data });
-    void api.get<Activity[]>("/api/activity?limit=50").then((list) => dispatch({ type: "activity", list })).catch(() => {});
+    try {
+      const data = await api.get<Bootstrap>("/api/bootstrap");
+      setAppTimeZone(data.timeZone);
+      if (data.activeGroupId) setStoredGroupId(data.activeGroupId);
+      dispatch({ type: "hydrate", data });
+      void api.get<Activity[]>("/api/activity?limit=50").then((list) => dispatch({ type: "activity", list })).catch(() => {});
+    } catch (err) {
+      const message = err instanceof Error && err.message ? err.message : GENERIC_LOAD_ERROR;
+      dispatch({ type: "bootstrapError", error: message });
+      throw err;
+    }
   }, []);
 
   const switchGroup = useCallback(
@@ -247,7 +260,7 @@ export function StoreProvider({ page, children }: { page: string; children: Reac
         dispatch({ type: "view", view: parsed });
       }
     } catch {}
-    void reload();
+    void reload().catch(() => {});
   }, [reload]);
 
   // SSE stream.
@@ -261,7 +274,7 @@ export function StoreProvider({ page, children }: { page: string; children: Reac
       es = new EventSource(gid ? `/api/events?groupId=${gid}` : "/api/events");
       es.addEventListener("hello", () => {
         dispatch({ type: "connected", value: true });
-        if (!first) void reload();
+        if (!first) void reload().catch(() => {});
         first = false;
         void api.quietPost("/api/presence", { page, taskId: null }).catch(() => {});
       });
@@ -312,11 +325,11 @@ export function StoreProvider({ page, children }: { page: string; children: Reac
           break;
         case "recurring.changed":
           if (Array.isArray(ev.data)) dispatch({ type: "rules", list: ev.data });
-          else void reload();
+          else void reload().catch(() => {});
           break;
         case "sprint.changed":
         case "planning.changed":
-          void reload();
+          void reload().catch(() => {});
           break;
         case "presence":
           dispatch({ type: "presence", p: ev.data });

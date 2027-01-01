@@ -10,7 +10,7 @@ import { migration36 } from "./migration36.ts";
 import { migration39 } from "./migration39.ts";
 import { migration40 } from "./migration40.ts";
 
-export type Migration = string | ((db: DatabaseSync) => void);
+export type Migration = string | ((db: DatabaseSync) => void | boolean);
 
 export const MIGRATIONS: Migration[] = [
   // 1: initial schema

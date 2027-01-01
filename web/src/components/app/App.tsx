@@ -1,7 +1,10 @@
+import { useState } from "react";
 import { Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StoreProvider, useStore } from "@/lib/store";
+import { BOOTSTRAP_ERROR_TITLE } from "@/lib/strings";
 import { AppShell } from "./AppShell";
+import { LoadErrorState } from "./common";
 import { TaskDialogProvider } from "./TaskDialog";
 import BoardPage from "./board/BoardPage";
 import BacklogPage from "./backlog/BacklogPage";
@@ -56,11 +59,37 @@ function resumeLastPage(page: string): boolean {
 const resuming = typeof window !== "undefined" ? { page: "", value: false } : null;
 
 function Content({ page }: { page: string }) {
-  const { state } = useStore();
-  if (!state.ready)
+  const { state, reload } = useStore();
+  const [retrying, setRetrying] = useState(false);
+
+  const handleRetry = async () => {
+    setRetrying(true);
+    try {
+      await reload();
+    } catch {
+      // Error state is stored in context.
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  if (!state.ready) {
+    if (state.bootstrapError) {
+      return (
+        <div className="flex h-dvh items-center justify-center p-4">
+          <LoadErrorState
+            title={BOOTSTRAP_ERROR_TITLE}
+            detail={state.bootstrapError}
+            onRetry={handleRetry}
+            retrying={retrying}
+          />
+        </div>
+      );
+    }
     return (
       <div className="flex h-dvh items-center justify-center text-sm text-muted-foreground">Yükleniyor…</div>
     );
+  }
   const Page = PAGES[page] ?? BoardPage;
   return (
     <TaskDialogProvider page={page}>

@@ -17,9 +17,9 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { isActiveWork, matchesView, useStore } from "@/lib/store";
-import { STATUS_LABEL } from "@/lib/strings";
+import { STATUS_LABEL, WEEK_ERROR_TITLE } from "@/lib/strings";
 import { cn } from "@/lib/utils";
-import { EmptyState, ViewTabs, sumSp, fmtSp } from "../common";
+import { LoadErrorState, ViewTabs, sumSp, fmtSp } from "../common";
 import { CompactSprintHeader } from "../SprintHeader";
 import { TaskCard, compareTasks } from "../TaskCard";
 import { useTaskDialog } from "../TaskDialog";
@@ -78,12 +78,13 @@ function Column({ status, tasks, sprintId }: { status: TaskStatus; tasks: Task[]
 }
 
 export default function BoardPage() {
-  const { state, patchTask } = useStore();
+  const { state, patchTask, reload } = useStore();
   const { openNew } = useTaskDialog();
   const ask = useConfirm();
   const sprint = state.activeSprint;
   const [showFuture, setShowFuture] = useState(false);
   const [dragId, setDragId] = useState<number | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
@@ -118,7 +119,27 @@ export default function BoardPage() {
     [sprintTasks, state.view, state.today, showFuture, nextRecurring],
   );
 
-  if (!sprint) return <EmptyState title="Hafta yükleniyor…" />;
+  const handleRetry = async () => {
+    setRetrying(true);
+    try {
+      await reload();
+    } catch {
+      // Error state is stored in context.
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  if (!sprint) {
+    return (
+      <LoadErrorState
+        title={WEEK_ERROR_TITLE}
+        detail={state.bootstrapError}
+        onRetry={handleRetry}
+        retrying={retrying}
+      />
+    );
+  }
 
   const onDragEnd = (e: DragEndEvent) => {
     setDragId(null);
