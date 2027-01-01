@@ -320,7 +320,8 @@ test("migration 39 upgrades a pre-39 database without losing comments and is saf
   migration39(db);
   const cols = db.prepare("PRAGMA table_info(comments)").all() as { name: string }[];
   assert.equal(cols.filter((col) => col.name === "edited_at").length, 1);
-  assert.equal((db.prepare("SELECT version FROM schema_version").get() as { version: number }).version, 39);
+  const { MIGRATIONS } = await import("../src/db/migrations.ts");
+  assert.equal((db.prepare("SELECT version FROM schema_version").get() as { version: number }).version, MIGRATIONS.length);
   const row = db.prepare("SELECT body, edited_at FROM comments WHERE id = ?").get(c.id) as { body: string; edited_at: string | null };
   assert.equal(row.body, "Legacy comment");
   assert.equal(row.edited_at, null);

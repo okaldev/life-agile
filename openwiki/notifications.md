@@ -13,13 +13,13 @@ Code: `server/src/jobs/`, `web/public/sw.js`.
 
 A ticker runs every 60 s in the app time zone (`APP_TIMEZONE`) (`server/src/jobs/scheduler.ts`). Each tick first runs the focus jobs ([focus.md](focus.md)): it closes timed blocks whose end has passed, stops sessions without an answer, sends the focus pushes (block end, break end, check, review waiting, reminders) and broadcasts `focus.changed`. A scheduled job fires only in the 30 minutes after its time, so a restart at noon does not send the morning summary. `sent_notifications` stops double sends (rows older than 14 days are deleted).
 
-The same ticker starts a scheduled sprint at 00:00 of its start date (no time window: a restart later that day still starts it) and sends "Sprint N başladı" to each user once (key `sprint-start:<sprintId>:<userId>`). See [sprint-flow.md](sprint-flow.md).
+The same ticker runs `ensureAllWeeks` per workspace every minute (no time window: a restart after downtime still catches up and starts the current calendar week). For each workspace that starts or rolls over, it broadcasts `sprint.changed` and `planning.changed` to that workspace only, writes a group-scoped activity row, and sends "Hafta N başladı" once per workspace member on rollover or Monday start (key `sprint-start:<sprintId>:<userId>`). See [sprint-flow.md](sprint-flow.md).
 
 Times and texts of the daily jobs are pure logic in `server/src/domain/nudges.ts` (tests: `server/test/nudges.test.ts`). "Today's items" = the user's task parts (assignee, task not done or cancelled) and events (attendee) with `date` = today.
 
 | Job | When | Condition | Pref |
 |---|---|---|---|
-| Planning reminder | Sunday 20:00 | no planned sprint | `planning_reminder` |
+| Planning reminder | Sunday 20:00 | any of the user's workspaces lacks a planned sprint for next week | `planning_reminder` |
 | Daily summary | 15 min before the first timed item of today; 08:30 when no item has a time | user has planned items today | `daily_summary` |
 | Empty day | 08:30 | no items today (none planned, none done) | `daily_summary` |
 | Task / event reminder | `task_reminder_min` before the start (default 10) | planned timed item | `task_reminder_min` > 0 |

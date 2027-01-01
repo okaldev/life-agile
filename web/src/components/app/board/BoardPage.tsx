@@ -20,7 +20,6 @@ import { isActiveWork, matchesView, useStore } from "@/lib/store";
 import { STATUS_LABEL } from "@/lib/strings";
 import { cn } from "@/lib/utils";
 import { EmptyState, ViewTabs, sumSp, fmtSp } from "../common";
-import { shortDate, weekLabel } from "@/lib/dates";
 import { CompactSprintHeader } from "../SprintHeader";
 import { TaskCard, compareTasks } from "../TaskCard";
 import { useTaskDialog } from "../TaskDialog";
@@ -78,36 +77,6 @@ function Column({ status, tasks, sprintId }: { status: TaskStatus; tasks: Task[]
   );
 }
 
-function NoSprint() {
-  const { state } = useStore();
-  const start = async () => {
-    await api.post("/api/planning/start");
-    window.location.href = "/planlama";
-  };
-  return (
-    <EmptyState
-      title={
-        state.plannedSprint?.scheduledAt
-          ? `${weekLabel(state.plannedSprint)} ${shortDate(state.plannedSprint.startDate)} 00:00'da başlayacak.`
-          : state.plannedSprint
-            ? "Planlama devam ediyor."
-            : "Henüz aktif hafta yok."
-      }
-    >
-      <p className="max-w-sm text-sm text-muted-foreground">
-        Haftanı planla ekranında backlogdan görev seçip puanlarsınız. Sonra hafta başlar.
-      </p>
-      {state.plannedSprint ? (
-        <Button asChild>
-          <a href="/planlama">{state.plannedSprint.scheduledAt ? "Planı gör" : "Planlamaya devam et"}</a>
-        </Button>
-      ) : (
-        <Button onClick={start}>İlk haftayı planla</Button>
-      )}
-    </EmptyState>
-  );
-}
-
 export default function BoardPage() {
   const { state, patchTask } = useStore();
   const { openNew } = useTaskDialog();
@@ -149,7 +118,7 @@ export default function BoardPage() {
     [sprintTasks, state.view, state.today, showFuture, nextRecurring],
   );
 
-  if (!sprint) return <NoSprint />;
+  if (!sprint) return <EmptyState title="Hafta yükleniyor…" />;
 
   const onDragEnd = (e: DragEndEvent) => {
     setDragId(null);

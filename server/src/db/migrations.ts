@@ -8,6 +8,7 @@ import { migration33 } from "./migration33.ts";
 import { migration35 } from "./migration35.ts";
 import { migration36 } from "./migration36.ts";
 import { migration39 } from "./migration39.ts";
+import { migration40 } from "./migration40.ts";
 
 export type Migration = string | ((db: DatabaseSync) => void);
 
@@ -666,4 +667,6 @@ export const MIGRATIONS: Migration[] = [
   `,
   // 39: nullable edited_at column on comments.
   migration39,
+  // 40: partial unique index preventing duplicate sprints per (group_id, start_date).
+  migration40,
 ];

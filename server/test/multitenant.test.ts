@@ -179,20 +179,22 @@ test("group data isolation across bootstrap, calendar items, and metrics", async
   const sharedItems = await call("GET", "/api/items?from=2026-05-01&to=2026-05-10", undefined, s1, { "x-group-id": String(sharedId) });
   assert.equal(sharedItems.data.length, 3);
   const sharedMetrics = await call("GET", "/api/metrics", undefined, s1, { "x-group-id": String(sharedId) });
-  assert.equal(sharedMetrics.data.sprints.length, 1);
+  assert.equal(sharedMetrics.data.sprints.length, 2); // auto-started current week (closed) + planned/finished next week (active)
 
   // Alice's Kişisel workspace includes shared items assigned to Alice (tagged with sharedId)
-  // and excludes items assigned only to Bob, while keeping private sprints/metrics separate.
+  // and excludes items assigned only to Bob, while keeping private sprints/metrics independent.
   const privBoot = await call("GET", "/api/bootstrap", undefined, s1, { "x-group-id": String(privId) });
   assert.equal(privBoot.data.tasks.length, 1);
   assert.equal(privBoot.data.tasks[0].title, "Ortak görev (Alice)");
   assert.equal(privBoot.data.tasks[0].groupId, sharedId);
-  assert.equal(privBoot.data.activeSprint, null);
+  assert.ok(privBoot.data.activeSprint !== null, "Personal workspace should auto-start its own current week");
+  assert.notEqual(privBoot.data.activeSprint.id, sharedBoot.data.activeSprint.id);
   assert.ok(privBoot.data.users.some((u: any) => u.id === 2), "partner should be in Personal bootstrap users for shared items");
   const privItems = await call("GET", "/api/items?from=2026-05-01&to=2026-05-10", undefined, s1, { "x-group-id": String(privId) });
   assert.equal(privItems.data.length, 2); // Alice's shared task part + Alice's shared event
   const privMetrics = await call("GET", "/api/metrics", undefined, s1, { "x-group-id": String(privId) });
-  assert.equal(privMetrics.data.sprints.length, 0);
+  assert.equal(privMetrics.data.sprints.length, 1);
+  assert.equal(privMetrics.data.sprints[0].sprint.id, privBoot.data.activeSprint.id);
 
   // Recurring rules: Kişisel hub includes Alice's shared rule and excludes Bob-only rules.
   await call("POST", "/api/recurring", { title: "Alice Mesai", freq: "daily", assigneeIds: [1] }, s1, { "x-group-id": String(sharedId) });

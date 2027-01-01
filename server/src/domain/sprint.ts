@@ -2,10 +2,20 @@
 import type { PlanningStep, SpSplit, Sprint, SprintStats } from "../../../shared/types.ts";
 import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
-import { getSprint, getSprintByStatus, listUsers } from "../db/repo.ts";
+import { getSprint, getSprintByStatus, listUsers, mapSprint } from "../db/repo.ts";
 import { visibleGroupIdsFor } from "./groups.ts";
 import { generateOccurrences } from "./recurrence.ts";
-import { addDays, nextSprintStart, today } from "./time.ts";
+import { addDays, nextSprintStart, today, weekStart } from "./time.ts";
+
+export interface EnsureWeekResult {
+  sprint: Sprint;
+  started: boolean;
+  rolledOver: boolean;
+}
+
+export interface EnsureGroupWeekResult extends EnsureWeekResult {
+  groupId: number;
+}
 
 export const STEPS: PlanningStep[] = ["retro", "grooming", "estimation", "start"];
 
@@ -26,8 +36,215 @@ function matchesSprintGroup(col: string, sprintRef: number | string): string {
     " AND (scope_sprint.group_id IS NULL OR scope_sprint.group_id = " + col + ")))";
 }
 
+/** Strictly lists sprints belonging to a single workspace (group_id = groupId), ordered chronologically. */
+function getGroupSprintsByStatus(db: DB, status: "active" | "planned", groupId: number): Sprint[] {
+  const rows = db
+    .prepare("SELECT * FROM sprints WHERE status = ? AND group_id = ? ORDER BY start_date ASC, id ASC")
+    .all(status, groupId) as Record<string, any>[];
+  return rows.map((r) => mapSprint(db, r));
+}
+
+/** Snapshots done SP, marks unfinished recurring occurrences as missed, and closes an active sprint. */
+function closeActiveSprint(db: DB, active: Sprint, now: string): void {
+  const own = matchesSprintGroup("tasks.group_id", "tasks.sprint_id");
+  const done = doneSpByUser(db, active.id);
+  for (const m of active.members) {
+    db.prepare("UPDATE sprint_members SET done_sp_snapshot = ? WHERE sprint_id = ? AND user_id = ?").run(
+      done.get(m.userId) ?? 0,
+      active.id,
+      m.userId,
+    );
+  }
+  db.prepare(
+    `UPDATE calendar_items SET status = 'missed', updated_at = ?
+     WHERE status = 'planned' AND id IN (SELECT b.item_id FROM task_blocks b WHERE b.task_id IN (
+       SELECT id FROM tasks WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status != 'done' AND cancelled_at IS NULL
+         AND ${own}))`,
+  ).run(now, active.id);
+  db.prepare(
+    `UPDATE tasks SET missed_at = ?
+     WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status != 'done' AND cancelled_at IS NULL AND missed_at IS NULL
+       AND ${own}`,
+  ).run(now, active.id);
+  db.prepare("UPDATE sprints SET status = 'closed', closed_at = ? WHERE id = ?").run(now, active.id);
+}
+
+/** Carries unfinished non-recurring tasks and future-dated open recurring occurrences from `fromActive` to `targetId`. */
+function carryOpenTasks(db: DB, fromActive: Sprint, targetId: number, targetStartDate: string, now: string): void {
+  const from = matchesSprintGroup("tasks.group_id", "tasks.sprint_id");
+  const to = matchesSprintGroup("tasks.group_id", "?");
+  db.prepare(
+    `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = ?, unplanned_at = NULL, updated_at = ?
+     WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL
+       AND ${from} AND ${to}`,
+  ).run(targetId, fromActive.id, now, fromActive.id, targetId);
+  db.prepare(
+    `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = ?, unplanned_at = NULL, updated_at = ?
+     WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NOT NULL AND occurrence_date >= ?
+       AND ${from} AND ${to}`,
+  ).run(targetId, fromActive.id, now, fromActive.id, targetStartDate, targetId);
+}
+
+/** Closes an overdue active sprint into an existing target sprint, carrying open tasks first. */
+function closeOverdueInto(db: DB, oldActive: Sprint, target: Sprint): void {
+  const now = nowIso();
+  carryOpenTasks(db, oldActive, target.id, target.startDate, now);
+  closeActiveSprint(db, oldActive, now);
+}
+
+/**
+ * Activates a due planned sprint on automatic rollover (whether scheduled or still open in planning).
+ * Preserves user grooming choices: tasks moved to backlog stay in backlog, carried tasks finished before
+ * Monday settle back to the closing week, and open tasks added to the closing week after grooming carry over.
+ */
+function activatePlannedOnRollover(db: DB, groupId: number, active: Sprint | null, planned: Sprint): Sprint {
+  const now = nowIso();
+  if (!planned.groomedAt) {
+    if (active) carryOpenTasks(db, active, planned.id, planned.startDate, now);
+    generateOccurrences(db, planned.id);
+    db.prepare("UPDATE sprints SET groomed_at = ? WHERE id = ?").run(now, planned.id);
+  } else if (active) {
+    const own = matchesSprintGroup("tasks.group_id", "tasks.sprint_id");
+    // Carried tasks finished before Monday 00:00 settle back to the closing week.
+    db.prepare(
+      `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = NULL, updated_at = ?
+       WHERE sprint_id = ? AND carried_from_sprint_id = ? AND status = 'done' AND recurring_rule_id IS NULL
+         AND ${own} AND ${matchesSprintGroup("tasks.group_id", "?")}`,
+    ).run(active.id, now, planned.id, active.id, active.id);
+    // Open non-recurring tasks added to the closing week after grooming carry over too.
+    carryOpenTasks(db, active, planned.id, planned.startDate, now);
+  }
+  if (active) closeActiveSprint(db, active, now);
+  for (const u of listUsers(db, groupId)) {
+    const prev = active?.members.find((m) => m.userId === u.id)?.targetSp ?? 0;
+    db.prepare("INSERT OR IGNORE INTO sprint_members (sprint_id, user_id, target_sp) VALUES (?, ?, ?)").run(planned.id, u.id, prev);
+  }
+  db.prepare("UPDATE sprints SET status = 'active', planning_step = NULL, scheduled_at = NULL WHERE id = ?").run(planned.id);
+  return getSprint(db, planned.id)!;
+}
+
+/** Creates and activates a new calendar week for `groupId`, closing `prevActive` if present. */
+function createAndActivateWeek(
+  db: DB,
+  groupId: number,
+  prevActive: Sprint | null,
+  startDate: string,
+  endDate: string,
+): Sprint {
+  const now = nowIso();
+  const max = db.prepare("SELECT coalesce(max(number), 0) AS n FROM sprints WHERE group_id = ?").get(groupId) as { n: number };
+  // Insert as 'planned' temporarily inside the transaction so generateOccurrences leaves unplanned_at = NULL.
+  const res = db
+    .prepare(
+      `INSERT INTO sprints (number, start_date, end_date, status, planning_step, group_id)
+       VALUES (?, ?, ?, 'planned', NULL, ?)`,
+    )
+    .run(max.n + 1, startDate, endDate, groupId);
+  const newId = Number(res.lastInsertRowid);
+  const targetSource =
+    prevActive ??
+    (() => {
+      const last = db
+        .prepare("SELECT * FROM sprints WHERE group_id = ? AND id != ? ORDER BY end_date DESC, id DESC LIMIT 1")
+        .get(groupId, newId) as Record<string, any> | undefined;
+      return last ? mapSprint(db, last) : null;
+    })();
+  for (const u of listUsers(db, groupId)) {
+    const prev = targetSource?.members.find((m) => m.userId === u.id)?.targetSp ?? 0;
+    db.prepare("INSERT INTO sprint_members (sprint_id, user_id, target_sp) VALUES (?, ?, ?)").run(newId, u.id, prev);
+  }
+  if (prevActive) {
+    carryOpenTasks(db, prevActive, newId, startDate, now);
+    closeActiveSprint(db, prevActive, now);
+  }
+  generateOccurrences(db, newId);
+  db.prepare("UPDATE sprints SET status = 'active' WHERE id = ?").run(newId);
+  return getSprint(db, newId)!;
+}
+
+/**
+ * Ensures `groupId` has an active sprint for the current calendar week (Monday..Sunday in APP_TIMEZONE).
+ * Idempotent: returns { started: false, rolledOver: false } when a current/non-overdue active sprint already exists.
+ * Completes overdue active/planned transitions cleanly in chronological order (including multi-week catch-up).
+ */
+export function ensureCurrentWeek(db: DB, groupId: number, todayDate = today()): EnsureWeekResult {
+  return tx(db, () => {
+    const currentStart = weekStart(todayDate);
+    const currentEnd = addDays(currentStart, 6);
+
+    const actives = getGroupSprintsByStatus(db, "active", groupId);
+    const currentActive = actives.find((s) => s.endDate >= todayDate) ?? null;
+    const overdueActives = actives.filter((s) => s.endDate < todayDate);
+
+    if (currentActive && overdueActives.length === 0) {
+      return { sprint: currentActive, started: false, rolledOver: false };
+    }
+
+    let closedAny = false;
+    let activatedPlanned = false;
+
+    if (currentActive && overdueActives.length > 0) {
+      for (const old of overdueActives) {
+        closeOverdueInto(db, old, currentActive);
+        closedAny = true;
+      }
+      return { sprint: getSprint(db, currentActive.id)!, started: false, rolledOver: closedAny };
+    }
+
+    let active: Sprint | null = null;
+    if (overdueActives.length > 0) {
+      for (let i = 0; i < overdueActives.length - 1; i++) {
+        closeOverdueInto(db, overdueActives[i], overdueActives[i + 1]);
+        closedAny = true;
+      }
+      active = getSprint(db, overdueActives[overdueActives.length - 1].id)!;
+    }
+
+    const duePlanned = getGroupSprintsByStatus(db, "planned", groupId).filter((s) => s.startDate <= todayDate);
+    for (const planned of duePlanned) {
+      const freshPlanned = getSprint(db, planned.id)!;
+      const freshActive = active ? getSprint(db, active.id)! : null;
+      active = activatePlannedOnRollover(db, groupId, freshActive, freshPlanned);
+      if (freshActive) closedAny = true;
+      activatedPlanned = true;
+    }
+
+    if (active && active.endDate >= todayDate) {
+      return { sprint: active, started: true, rolledOver: closedAny || activatedPlanned };
+    }
+
+    let newStart = currentStart;
+    while (db.prepare("SELECT 1 FROM sprints WHERE group_id = ? AND start_date = ? LIMIT 1").get(groupId, newStart)) {
+      newStart = addDays(newStart, 7);
+    }
+    const newEnd = addDays(newStart, 6);
+
+    const freshActive = active ? getSprint(db, active.id)! : null;
+    const created = createAndActivateWeek(db, groupId, freshActive, newStart, newEnd);
+    if (freshActive) closedAny = true;
+    return { sprint: created, started: true, rolledOver: closedAny || activatedPlanned };
+  });
+}
+
+/** Ensures the current calendar week is active for every active workspace (ordered by group id). */
+export function ensureAllWeeks(db: DB, todayDate = today()): EnsureGroupWeekResult[] {
+  const groups = db
+    .prepare(
+      `SELECT g.id FROM groups g
+       WHERE EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id)
+          OR EXISTS (SELECT 1 FROM sprints s WHERE s.group_id = g.id)
+       ORDER BY g.id`,
+    )
+    .all() as { id: number }[];
+  return groups.map((g) => ({
+    groupId: g.id,
+    ...ensureCurrentWeek(db, g.id, todayDate),
+  }));
+}
+
 /** Starts a planning session, or returns the open one. A scheduled plan opens again for editing (start step). */
 export function startPlanning(db: DB, todayDate = today(), groupId?: number): Sprint {
+  if (groupId != null) ensureCurrentWeek(db, groupId, todayDate);
   const open = getSprintByStatus(db, "planned", groupId);
   if (open && !open.planningStep) {
     db.prepare("UPDATE sprints SET planning_step = 'start', scheduled_at = NULL WHERE id = ?").run(open.id);

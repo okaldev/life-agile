@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { DB } from "../db/db.ts";
 import { focusTick, liveOf } from "../db/focus.ts";
 import { getPrefs, getSprintByStatus, listUsers } from "../db/repo.ts";
-import { dueScheduledSprint, finishPlanning } from "../domain/sprint.ts";
+import { ensureAllWeeks, finishPlanning } from "../domain/sprint.ts";
 import {
   eveningText,
   eveningTime,
@@ -19,7 +19,7 @@ import {
   SUMMARY_FALLBACK,
   type DayCounts,
 } from "../domain/nudges.ts";
-import { localNow, type LocalNow } from "../domain/time.ts";
+import { addDays, localNow, type LocalNow } from "../domain/time.ts";
 import { groupAndPersonalHubs, userGroupIds } from "../domain/visibility.ts";
 import { broadcast } from "../realtime/hub.ts";
 import { sendToUser, type PushPayload } from "./push.ts";
@@ -78,6 +78,18 @@ export function backup(db: DB, dbPath: string, date: string): string | null {
   return file;
 }
 
+/** True when any workspace the user belongs to lacks a planned (or already-started) sprint for next week. */
+function userNeedsPlanningReminder(db: DB, userId: number, nextWeekStart: string): boolean {
+  const groups = db.prepare("SELECT group_id FROM group_members WHERE user_id = ?").all(userId) as { group_id: number }[];
+  if (groups.length === 0) {
+    return !db.prepare("SELECT 1 FROM sprints WHERE status = 'planned' AND start_date >= ? LIMIT 1").get(nextWeekStart);
+  }
+  const hasNext = db.prepare(
+    "SELECT 1 FROM sprints WHERE group_id = ? AND status IN ('planned', 'active') AND start_date >= ? LIMIT 1",
+  );
+  return groups.some((g) => !hasNext.get(g.group_id, nextWeekStart));
+}
+
 export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): Promise<void> {
   const users = listUsers(db);
 
@@ -95,8 +107,46 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
     }
   }
 
-  // A scheduled sprint starts by itself at 00:00 of its start date (openwiki/sprint-flow.md).
-  if (dueScheduledSprint(db, now.date)) {
+  // Automatic calendar week start and rollover per workspace (openwiki/sprint-flow.md).
+  for (const res of ensureAllWeeks(db, now.date)) {
+    if (!res.started) continue;
+    const { groupId, sprint, rolledOver } = res;
+    console.log(`[jobs] workspace ${groupId}: week ${sprint.number} (${sprint.startDate}..${sprint.endDate}) started`);
+    db.prepare(
+      "INSERT INTO activity (user_id, action, entity, entity_id, summary, group_id) VALUES (NULL, 'planning', 'sprint', ?, ?, ?)",
+    ).run(sprint.id, `Hafta ${sprint.number} başladı`, groupId);
+    broadcast(
+      "sprint.changed",
+      {
+        activeSprint: getSprintByStatus(db, "active", groupId),
+        plannedSprint: getSprintByStatus(db, "planned", groupId),
+      },
+      null,
+      null,
+      groupId,
+    );
+    broadcast("planning.changed", { refresh: true }, null, null, groupId);
+    if (rolledOver || now.weekday === 0) {
+      for (const u of listUsers(db, groupId)) {
+        await notify(db, `sprint-start:${sprint.id}:${u.id}`, u.id, {
+          title: `Hafta ${sprint.number} başladı`,
+          body: sprint.goal || "Yeni hafta başladı.",
+          url: "/board",
+          tag: `sprint-start-${groupId}`,
+        });
+      }
+    }
+  }
+
+  // Legacy fallback for scheduled sprints without a workspace (group_id IS NULL).
+  const legacyDue = db
+    .prepare(
+      `SELECT id FROM sprints
+       WHERE group_id IS NULL AND status = 'planned' AND scheduled_at IS NOT NULL AND planning_step IS NULL AND start_date <= ?
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(now.date) as { id: number } | undefined;
+  if (legacyDue) {
     const started = finishPlanning(db);
     console.log(`[jobs] sprint ${started.number} started on schedule`);
     db.prepare("INSERT INTO activity (user_id, action, entity, entity_id, summary) VALUES (NULL, 'planning', 'sprint', ?, ?)").run(
@@ -117,12 +167,12 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
       });
   }
 
-  const planned = getSprintByStatus(db, "planned");
+  const nextWeekStart = addDays(now.date, 1);
 
   for (const u of users) {
     const prefs = getPrefs(db, u.id);
 
-    if (prefs.planningReminder && now.weekday === 6 && due(now, "20:00") && !planned) {
+    if (prefs.planningReminder && now.weekday === 6 && due(now, "20:00") && userNeedsPlanningReminder(db, u.id, nextWeekStart)) {
       await notify(db, `planning:${now.date}:${u.id}`, u.id, {
         title: "Sprint planlama zamanı",
         body: "Retro, grooming ve estimation için hazır mısınız?",

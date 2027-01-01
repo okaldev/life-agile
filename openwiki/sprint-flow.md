@@ -5,13 +5,20 @@ Code: `server/src/domain/sprint.ts`, `server/src/routes/planning.ts`, `web/src/c
 ## Lifecycle
 
 ```
-(no sprint) --start first planning--> planned --start--> active --start planning--> (active + planned) --start--> closed + active
-                                                                        \--schedule--> (active + scheduled) --00:00 of start date--> closed + active
+(Monday 00:00 / first access) --ensureCurrentWeek--> active --(optional planning)--> (active + planned) --Monday 00:00 or start--> closed + active
+                                                       \--(no planning, Monday 00:00)--> closed + new active
 ```
 
-- First use: there is no sprint. The board shows "İlk sprinti planla". The wizard runs without the retro step.
-- Week of the new sprint: the week after the active sprint. If that week is already over, the current week. Without an active sprint the current week is used; only on Sunday the next week (Sunday evening is planning time).
-- Only one planning session exists at a time. It is the `planned` sprint with `planning_step` not NULL.
+- Every workspace (`groups` row) automatically runs on Monday–Sunday calendar weeks in `APP_TIMEZONE` (default `Europe/Istanbul`).
+- There is no "no active week" state and no planning prerequisite to start a week. `ensureCurrentWeek(db, groupId)` runs on `/api/bootstrap`, `/api/sprints`, `/api/metrics`, `/api/planning/start`, and every minute for every workspace via the scheduler (`ensureAllWeeks`).
+- First use (0 sprints in a workspace): `ensureCurrentWeek` creates the current calendar week (`weekStart(today)..addDays(start, 6)`) as `active`, seeds `sprint_members` for `listUsers(db, groupId)`, and generates recurring occurrences.
+- Automatic Monday 00:00 rollover (per workspace):
+  - **When a planned sprint exists for the current week** (scheduled or still open in planning): activates it while preserving grooming choices (tasks moved to backlog stay in backlog; carried tasks finished before Monday 00:00 settle back to the closing week; open tasks added to the closing week after grooming carry over; closing week snapshots `done_sp_snapshot` and marks unfinished recurring occurrences as missed).
+  - **When no planned sprint exists**: closes the overdue active week (`done_sp_snapshot`, unfinished recurring occurrences marked missed, `status=closed`), creates the current calendar week as `active`, inherits `sprint_members.target_sp` from the previous sprint, carries over unfinished non-recurring tasks (`carried_from_sprint_id = oldId`, `unplanned_at = NULL`) and open recurring occurrences dated `>= newStart`, and generates recurring occurrences for the new week. Backlog tasks (`sprint_id IS NULL`) are never auto-pulled; done and cancelled tasks are never carried over.
+  - **Offline catch-up**: if the server was offline across one or more week boundaries, overdue active and planned weeks transition cleanly in chronological order until the current calendar week is active.
+  - Repeated calls for the same week are idempotent; a partial unique index `sprints_group_start_date` on `sprints(group_id, start_date) WHERE group_id IS NOT NULL` guards against duplicates.
+- Week of a newly planned sprint (`POST /api/planning/start`): `ensureCurrentWeek` runs first so planning always targets the upcoming week (after the active week).
+- Only one planning session exists at a time per workspace. It is the `planned` sprint with `planning_step` not NULL.
 - A user can cancel planning. The `planned` sprint is deleted. Task moves done in grooming go back (tasks return to their origin).
 
 ## Wizard steps
@@ -56,8 +63,8 @@ Both users see the same step. `planning_step` is stored on the planned sprint an
 
 - "Zamanında başlat" (`POST /api/planning/schedule`): the planned sprint gets `scheduled_at`, `planning_step=NULL`; the wizard closes. Refused when the week has begun.
 - Until the start, the active sprint keeps running. Tasks carried in grooming are already in the planned sprint, but the board and the calendar side panel still show them as work of the running week (`isActiveWork`, `web/src/lib/store.tsx`).
-- The scheduler (`server/src/jobs/scheduler.ts`, every minute) runs `finishPlanning` when `today >= startDate` (00:00 local time), broadcasts `sprint.changed` and `planning.changed`, writes an activity row without a user, and sends a "Sprint N başladı" push once per user.
-- At this start, `finishPlanning` also: moves carried tasks that became `done` before the start back to the old sprint (they count there), and carries open non-recurring tasks added to the old sprint after grooming (no backlog return).
+- The scheduler (`server/src/jobs/scheduler.ts`, every minute) runs `ensureAllWeeks(db, now.date)` independently for every workspace. When a workspace starts or rolls over a week, it writes a group-scoped activity row, broadcasts `sprint.changed` and `planning.changed` to that workspace's clients only, and sends a "Hafta N başladı" push once per workspace member on actual rollover or Monday start (no mid-week bootstrap spam for brand-new workspaces).
+- At Monday 00:00 activation of a planned sprint, carried tasks that became `done` before the start settle back to the closing week (they count there), and open non-recurring tasks added to the closing week after grooming carry over (backlog items stay in backlog).
 - Planlama page shows the scheduled plan: **Şimdi başlat**, **Planı düzenle** (`POST /api/planning/start` opens the wizard at the start step and clears `scheduled_at`), **Planı iptal et** (same as cancel). A banner on other pages shows the start time.
 
 ## Mid-sprint

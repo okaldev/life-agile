@@ -23,6 +23,7 @@ import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, listUserGroups, resolveTargetSync, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster, searchMasters, type MasterKind } from "../domain/masters.ts";
 import { generateOccurrences, syncFutureOccurrences } from "../domain/recurrence.ts";
+import { ensureCurrentWeek } from "../domain/sprint.ts";
 import { timeZone, today } from "../domain/time.ts";
 import { mergeViewerGroups, recurringViewerGroups, syncedGroupViewers, taskViewerGroupsBatch, userGroupIds } from "../domain/visibility.ts";
 import { listPresence, touchPresence } from "../realtime/hub.ts";
@@ -93,6 +94,7 @@ export function visibleRules(db: DB, groupId: number, userId: number) {
 export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
   const me = c.get("user");
   const groupId = c.get("groupId");
+  ensureCurrentWeek(db, groupId);
   const personal = isPersonalGroup(db, groupId);
   const otherIds = personal ? userOtherGroupIds(db, me.id) : [];
   const activeSprint = getSprintByStatus(db, "active", groupId);

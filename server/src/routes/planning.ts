@@ -10,6 +10,7 @@ import { groupAndPersonalHubs, recurringViewerGroups, taskViewerGroupsBatch } fr
 import { computeMetrics, sprintReport } from "../domain/metrics.ts";
 import {
   cancelPlanning,
+  ensureCurrentWeek,
   finishPlanning,
   PlanningError,
   schedulePlanning,
@@ -48,10 +49,16 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     }
   };
 
-  app.get("/sprints", (c) => c.json(listSprints(db, c.get("groupId")).map((s) => sprintStats(db, s))));
+  app.get("/sprints", (c) => {
+    const gid = c.get("groupId");
+    ensureCurrentWeek(db, gid);
+    return c.json(listSprints(db, gid).map((s) => sprintStats(db, s)));
+  });
   app.get("/metrics", (c) => {
+    const gid = c.get("groupId");
+    ensureCurrentWeek(db, gid);
     const u = Number(c.req.query("userId"));
-    return c.json(computeMetrics(db, undefined, Number.isInteger(u) && u > 0 ? u : null, c.get("groupId")));
+    return c.json(computeMetrics(db, undefined, Number.isInteger(u) && u > 0 ? u : null, gid));
   });
   app.get("/sprints/:id/report", (c) => {
     const id = idParam(c);
@@ -95,6 +102,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
 
   app.post("/planning/start", (c) => {
     const gid = c.get("groupId");
+    ensureCurrentWeek(db, gid);
     const had = getSprintByStatus(db, "planned", gid);
     const sprint = wrap(() => startPlanning(db, undefined, gid));
     if (!had) logActivity(db, c, "planning", "sprint", sprint.id, `Sprint ${sprint.number} planlamasını başlattı`);

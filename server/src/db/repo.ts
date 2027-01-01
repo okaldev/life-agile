@@ -216,8 +216,8 @@ export function getSprintByStatus(db: DB, status: "active" | "planned", groupId?
 export function listSprints(db: DB, groupId?: number): Sprint[] {
   const rows = (
     groupId != null
-      ? db.prepare("SELECT * FROM sprints WHERE (group_id = ? OR group_id IS NULL) ORDER BY number").all(groupId)
-      : db.prepare("SELECT * FROM sprints ORDER BY number").all()
+      ? db.prepare("SELECT * FROM sprints WHERE (group_id = ? OR group_id IS NULL) ORDER BY number, id").all(groupId)
+      : db.prepare("SELECT * FROM sprints ORDER BY number, id").all()
   ) as Row[];
   return rows.map((r) => mapSprint(db, r));
 }
