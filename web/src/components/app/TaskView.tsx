@@ -21,7 +21,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { relativeTime, weekLabel } from "@/lib/dates";
 import { useStore } from "@/lib/store";
 import { PRIORITY_LABEL, STATUS_LABEL } from "@/lib/strings";
@@ -480,6 +480,7 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
   const [comment, setComment] = useState("");
   const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState("");
+  const [savingComment, setSavingComment] = useState(false);
   const [convert, setConvert] = useState(false);
 
   const load = useCallback(() => {
@@ -525,11 +526,22 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
   };
   const saveComment = async (commentId: number) => {
     const trimmed = editingCommentBody.trim();
-    if (!trimmed) return;
-    await api.patch<Comment>(`/api/comments/${commentId}`, { body: trimmed });
-    setEditingCommentId(null);
-    setEditingCommentBody("");
-    load();
+    if (!trimmed || savingComment) return;
+    setSavingComment(true);
+    try {
+      await api.patch<Comment>(`/api/comments/${commentId}`, { body: trimmed });
+      setEditingCommentId(null);
+      setEditingCommentBody("");
+      load();
+    } catch (err) {
+      // ApiError responses already trigger a toast inside api.ts; surface network/unexpected errors here.
+      if (!(err instanceof ApiError)) {
+        const msg = err instanceof Error && err.message ? err.message : "Bağlantı hatası";
+        toast.error(`Yorum kaydedilemedi: ${msg}`);
+      }
+    } finally {
+      setSavingComment(false);
+    }
   };
   const removeComment = async (commentId: number) => {
     if (!(await ask({ title: "Yorum silinsin mi?", description: "Bu işlem geri alınamaz." }))) return;
@@ -820,10 +832,10 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
                         className="min-h-0 text-sm"
                       />
                       <div className="flex gap-1.5">
-                        <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={!editingCommentBody.trim()}>
+                        <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={!editingCommentBody.trim() || savingComment}>
                           Kaydet
                         </Button>
-                        <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setEditingCommentId(null)}>
+                        <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={savingComment} onClick={() => setEditingCommentId(null)}>
                           İptal
                         </Button>
                       </div>
