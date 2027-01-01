@@ -150,7 +150,7 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
     )
     .get(now.date) as { id: number } | undefined;
   if (legacyDue) {
-    const started = finishPlanning(db);
+    const started = finishPlanning(db, null, legacyDue.id);
     console.log(`[jobs] sprint ${started.number} started on schedule`);
     const startedGroupId =
       (db.prepare("SELECT group_id FROM sprints WHERE id = ?").get(started.id) as { group_id: number | null } | undefined)?.group_id ?? null;
@@ -158,8 +158,9 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
       .prepare("INSERT INTO activity (user_id, action, entity, entity_id, summary, group_id) VALUES (NULL, 'planning', 'sprint', ?, ?, ?)")
       .run(started.id, `Sprint ${started.number} zamanında başladı`, startedGroupId);
 
-    // Never broadcast legacy sprints globally. Without a workspace, notify only explicit sprint
-    // members through their personal hubs; everyone else sees the change on their next load.
+    // L3 (intentional): legacy sprints have no workspace, so there is no workspace to broadcast to.
+    // Notify only explicit sprint_members through their personal hubs (and by push); everyone else
+    // sees the change on their next load. This avoids leaking the sprint goal to other users.
     let sprintTargets: number[];
     let recipients: ReturnType<typeof listUsers>;
     if (startedGroupId != null) {

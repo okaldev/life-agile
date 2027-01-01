@@ -6,8 +6,9 @@ import { loadConfig } from "../src/config.ts";
 import { migrate, openDb, type DB } from "../src/db/db.ts";
 import { migration40 } from "../src/db/migration40.ts";
 import { getSprint, getSprintByStatus, getTask, listSprints, listTasks, setAssignees } from "../src/db/repo.ts";
-import { ensureAllWeeks, ensureCurrentWeek, schedulePlanning, setStep, startPlanning } from "../src/domain/sprint.ts";
-import { localNow, setTimeZone, today, weekStart } from "../src/domain/time.ts";
+import { createEvent } from "../src/domain/events.ts";
+import { doneSpByUser, ensureAllWeeks, ensureCurrentWeek, finishPlanning, schedulePlanning, setStep, startPlanning } from "../src/domain/sprint.ts";
+import { addDays, localNow, setTimeZone, today, weekStart } from "../src/domain/time.ts";
 import { tick } from "../src/jobs/scheduler.ts";
 import { addClient } from "../src/realtime/hub.ts";
 
@@ -270,71 +271,462 @@ test("pre-planned sprint activation (both scheduled and open in planning) preser
   assert.equal(getSprint(db, b1.id)!.status, "closed");
 });
 
-test("server offline catch-up across 1 week and multiple skipped weeks (with and without intermediate planned sprint)", () => {
-  // Intent (M1): "skipped week transitions completed" means closing expired sprints and carrying
-  // open work forward to the current week, NOT inserting empty "ghost" rows for fully skipped weeks.
-  // Existing intermediate planned sprints are still processed chronologically.
-  // This policy is isolated in transitionDueWeeks (sprint.ts); the final product decision is pending.
-  const { db, alice, carol, wsA, wsB } = setupWorkspaces();
+test("server offline catch-up: 3-week gap creates closed intermediate weeks chronologically with chained carry, snapshots, reports, and retro", async () => {
+  // Decision (M1): each skipped calendar week between the last week and the current week is created
+  // and closed in chronological order so every week has sprint_members, done_sp_snapshot, report,
+  // and retro support. Recurring occurrences are NOT generated for past intermediate weeks to avoid
+  // retroactive missed spam.
+  const { db, cfg, alice, bob, carol, wsA, wsB } = setupWorkspaces();
 
-  // Case 1 (wsA): offline 3 weeks WITHOUT any planned sprint (Nov 9 -> Dec 2; Nov 16 and Nov 23 skipped).
+  // Case 1 (wsA): exact example — last active week Nov 9 2026, wake up Dec 2 2026 (week Nov 30).
+  // Expect closed intermediate weeks Nov 16 and Nov 23, then active week Nov 30.
   const ruleA = Number(
-    db.prepare("INSERT INTO recurring_rules (title, freq, group_id) VALUES ('A daily', 'daily', ?)").run(wsA).lastInsertRowid,
+    db.prepare("INSERT INTO recurring_rules (title, freq, default_sp, group_id) VALUES ('A daily', 'daily', 1, ?)").run(wsA).lastInsertRowid,
   );
   db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(ruleA, alice);
   const a1 = ensureCurrentWeek(db, wsA, "2026-11-10").sprint;
-  const aOpen = addTask(db, { title: "A long open", groupId: wsA, sprintId: a1.id, assignees: [alice], sp: 3 });
+  db.prepare("UPDATE sprint_members SET target_sp = 10 WHERE sprint_id = ? AND user_id = ?").run(a1.id, alice);
+  db.prepare("UPDATE sprint_members SET target_sp = 6 WHERE sprint_id = ? AND user_id = ?").run(a1.id, bob);
+
+  const aOpen = addTask(db, { title: "A long open", groupId: wsA, sprintId: a1.id, assignees: [alice], sp: 3, status: "in_progress" });
+  const aDone = addTask(db, { title: "A done in w1", groupId: wsA, sprintId: a1.id, assignees: [alice], sp: 4, status: "done" });
+  const aCancelled = addTask(db, {
+    title: "A cancelled",
+    groupId: wsA,
+    sprintId: a1.id,
+    assignees: [bob],
+    sp: 2,
+    cancelledAt: "2026-11-11T10:00:00Z",
+  });
+  const aBacklog = addTask(db, { title: "A backlog", groupId: wsA, sprintId: null, assignees: [alice], sp: 2 });
+
+  // Log a done calendar event in the first skipped week (Nov 18) so its done_sp_snapshot is non-zero and checked against doneSpByUser.
+  createEvent(
+    db,
+    {
+      title: "Ara hafta etkinliği",
+      note: "",
+      kind: "other",
+      date: "2026-11-18",
+      startTime: null,
+      endTime: null,
+      attendeeIds: [bob],
+      sp: 2,
+      status: "done",
+      groupId: wsA,
+    },
+    bob,
+  );
 
   const catchA = ensureCurrentWeek(db, wsA, "2026-12-02"); // Wed of 2026-11-30..2026-12-06
   assert.equal(catchA.started, true);
   assert.equal(catchA.rolledOver, true);
   assert.equal(catchA.sprint.startDate, "2026-11-30");
   assert.equal(catchA.sprint.endDate, "2026-12-06");
-  assert.equal(getSprint(db, a1.id)!.status, "closed");
-  assert.equal(getTask(db, aOpen)!.sprintId, catchA.sprint.id);
-  assert.equal(getTask(db, aOpen)!.carriedFromSprintId, a1.id);
-  // No intermediate ghost weeks (2026-11-16 or 2026-11-23) exist.
-  assert.deepEqual(
-    listSprints(db, wsA).map((s) => s.startDate),
-    ["2026-11-09", "2026-11-30"],
-  );
-  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", catchA.sprint.id, ruleA).length, 7);
+  assert.equal(catchA.sprint.status, "active");
 
-  // Case 2 (wsB): offline 3 weeks WITH an intermediate planned sprint (b1: Nov 9, b2 planned: Nov 16, Nov 23 skipped, wake up Dec 2).
+  const sprintsA = listSprints(db, wsA);
+  assert.deepEqual(
+    sprintsA.map((s) => [s.startDate, s.endDate, s.status]),
+    [
+      ["2026-11-09", "2026-11-15", "closed"],
+      ["2026-11-16", "2026-11-22", "closed"],
+      ["2026-11-23", "2026-11-29", "closed"],
+      ["2026-11-30", "2026-12-06", "active"],
+    ],
+  );
+  const [sNov9, sNov16, sNov23, sNov30] = sprintsA;
+  assert.equal(sNov30.id, catchA.sprint.id);
+
+  // Open task carried chained week-to-week: carriedFromSprintId points to immediately previous week (Nov 23).
+  assert.equal(getTask(db, aOpen)!.sprintId, sNov30.id);
+  assert.equal(getTask(db, aOpen)!.carriedFromSprintId, sNov23.id);
+  assert.equal(getTask(db, aOpen)!.status, "in_progress");
+  // Done, cancelled, and backlog tasks were NOT carried.
+  assert.equal(getTask(db, aDone)!.sprintId, sNov9.id);
+  assert.equal(getTask(db, aCancelled)!.sprintId, sNov9.id);
+  assert.equal(getTask(db, aBacklog)!.sprintId, null);
+
+  // Every closed intermediate week has sprint_members, inherited targetSp, closedAt, and done_sp_snapshot matching doneSpByUser.
+  for (const closed of [sNov9, sNov16, sNov23]) {
+    assert.ok(closed.closedAt, `week ${closed.startDate} must have closedAt`);
+    assert.equal(closed.members.length, 2);
+    assert.equal(closed.members.find((m) => m.userId === alice)!.targetSp, 10);
+    assert.equal(closed.members.find((m) => m.userId === bob)!.targetSp, 6);
+    const expected = doneSpByUser(db, closed.id);
+    for (const m of closed.members) {
+      assert.equal(m.doneSpSnapshot, expected.get(m.userId) ?? 0);
+    }
+  }
+  assert.equal(sNov9.members.find((m) => m.userId === alice)!.doneSpSnapshot, 4);
+  assert.equal(sNov16.members.find((m) => m.userId === bob)!.doneSpSnapshot, 2);
+  assert.equal(sNov23.members.find((m) => m.userId === bob)!.doneSpSnapshot, 0);
+
+  // Recurring occurrences: NOT generated for past intermediate weeks (no retroactive missed spam), generated for current week.
+  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", sNov16.id, ruleA).length, 0);
+  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", sNov23.id, ruleA).length, 0);
+  const nov30Rec = listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", sNov30.id, ruleA);
+  assert.equal(nov30Rec.length, 7);
+  assert.ok(nov30Rec.every((t) => t.unplannedAt === null));
+
+  // Verify HTTP API: GET /api/sprints/:id/report returns 200 and GET/POST /api/retro/:id work on closed intermediate weeks.
+  const app = createApp(db, cfg);
+  const aliceSess = createSession(db, alice).id;
+  const req = async (method: string, path: string, body?: unknown) => {
+    const res = await app.request(path, {
+      method,
+      headers: {
+        cookie: `la_session=${aliceSess}`,
+        "x-group-id": String(wsA),
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: await res.json() };
+  };
+  for (const mid of [sNov16, sNov23]) {
+    const rep = await req("GET", `/api/sprints/${mid.id}/report`);
+    assert.equal(rep.status, 200);
+    assert.equal(rep.data.stats.sprint.id, mid.id);
+    const retroGet = await req("GET", `/api/retro/${mid.id}`);
+    assert.equal(retroGet.status, 200);
+    assert.deepEqual(retroGet.data, []);
+    const retroPost = await req("POST", `/api/retro/${mid.id}`, { kind: "good", text: "Ara hafta notu" });
+    assert.equal(retroPost.status, 201);
+    assert.equal(retroPost.data.sprintId, mid.id);
+  }
+
+  // Also test GET /api/sprints end-to-end with a 3-week gap anchored to real today() so GET /api/sprints lists all 4 weeks.
+  const todayStart = weekStart(today());
+  const w0Date = addDays(todayStart, -21);
+  ensureCurrentWeek(db, wsB, addDays(w0Date, 1));
+  ensureCurrentWeek(db, wsB, today());
+  const carolSess = createSession(db, carol).id;
+  const listRes = await app.request("/api/sprints", {
+    headers: { cookie: `la_session=${carolSess}`, "x-group-id": String(wsB) },
+  });
+  assert.equal(listRes.status, 200);
+  const listed = (await listRes.json()) as { sprint: { id: number; startDate: string; status: string } }[];
+  assert.deepEqual(
+    listed.map((x) => [x.sprint.startDate, x.sprint.status]),
+    [
+      [addDays(todayStart, -21), "closed"],
+      [addDays(todayStart, -14), "closed"],
+      [addDays(todayStart, -7), "closed"],
+      [todayStart, "active"],
+    ],
+  );
+  for (const mid of listed.slice(1, 3)) {
+    const rep = await app.request(`/api/sprints/${mid.sprint.id}/report`, {
+      headers: { cookie: `la_session=${carolSess}`, "x-group-id": String(wsB) },
+    });
+    assert.equal(rep.status, 200);
+  }
+});
+
+test("offline catch-up preserves intermediate planned sprints (groomed & ungroomed) and reuses existing closed sprints without duplicates", () => {
+  const { db, alice, bob, carol, wsA, wsB, createGroup } = setupWorkspaces();
+
+  // Case 1 (wsA): active Nov 9 + groomed scheduled planned Nov 16 (with early-settled done task, dropped backlog task,
+  // and pre-generated recurring occurrences) + skipped Nov 23 -> wake Dec 2 (Nov 30).
+  const ruleA = Number(
+    db.prepare("INSERT INTO recurring_rules (title, freq, default_sp, group_id) VALUES ('A daily', 'daily', 1, ?)").run(wsA).lastInsertRowid,
+  );
+  db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(ruleA, alice);
+  const a1 = ensureCurrentWeek(db, wsA, "2026-11-10").sprint;
+  const aOpen = addTask(db, { title: "A carried", groupId: wsA, sprintId: a1.id, assignees: [alice], sp: 2 });
+  const aDrop = addTask(db, { title: "A dropped to backlog", groupId: wsA, sprintId: a1.id, assignees: [alice], sp: 2 });
+  const aDoneEarly = addTask(db, { title: "A done early", groupId: wsA, sprintId: a1.id, assignees: [alice], sp: 3 });
+  const aFromBacklog = addTask(db, { title: "A groomed", groupId: wsA, sprintId: null, assignees: [bob], sp: 3 });
+  const a2 = startPlanning(db, "2026-11-12", wsA); // 2026-11-16..2026-11-22
+  setStep(db, "grooming", wsA);
+  db.prepare("UPDATE tasks SET sprint_id = NULL, carried_from_sprint_id = NULL WHERE id = ?").run(aDrop);
+  db.prepare("UPDATE tasks SET sprint_id = ? WHERE id = ?").run(a2.id, aFromBacklog);
+  schedulePlanning(db, "2026-11-12", wsA);
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(aDoneEarly);
+
+  const catchA = ensureCurrentWeek(db, wsA, "2026-12-02");
+  const sprintsA = listSprints(db, wsA);
+  assert.deepEqual(
+    sprintsA.map((s) => [s.startDate, s.status]),
+    [
+      ["2026-11-09", "closed"],
+      ["2026-11-16", "closed"],
+      ["2026-11-23", "closed"],
+      ["2026-11-30", "active"],
+    ],
+  );
+  const [, sA2, sA3, sA4] = sprintsA;
+  assert.equal(sA2.id, a2.id); // existing planned sprint preserved in chronological slot
+  assert.equal(sA4.id, catchA.sprint.id);
+  // Grooming choices preserved: aDrop stays in backlog; aDoneEarly settled back to a1.
+  assert.equal(getTask(db, aDrop)!.sprintId, null);
+  assert.equal(getTask(db, aDoneEarly)!.sprintId, a1.id);
+  assert.equal(getSprint(db, a1.id)!.members.find((m) => m.userId === alice)!.doneSpSnapshot, 3);
+  // Open non-recurring tasks chained through a2 -> a3 -> a4.
+  assert.equal(getTask(db, aOpen)!.sprintId, sA4.id);
+  assert.equal(getTask(db, aOpen)!.carriedFromSprintId, sA3.id);
+  assert.equal(getTask(db, aFromBacklog)!.sprintId, sA4.id);
+  assert.equal(getTask(db, aFromBacklog)!.carriedFromSprintId, sA3.id);
+  // Existing recurring occurrences on groomed a2 are preserved & marked missed; skipped a3 gets 0; current a4 gets 7.
+  const a2Rec = listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", a2.id, ruleA);
+  assert.equal(a2Rec.length, 7);
+  assert.ok(a2Rec.every((t) => t.missedAt !== null));
+  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", sA3.id, ruleA).length, 0);
+  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", sA4.id, ruleA).length, 7);
+
+  // Case 2 (wsB): ungroomed past planned sprint (still at 'retro' step) does NOT generate retroactive recurring occurrences.
   const ruleB = Number(
-    db.prepare("INSERT INTO recurring_rules (title, freq, group_id) VALUES ('B daily', 'daily', ?)").run(wsB).lastInsertRowid,
+    db.prepare("INSERT INTO recurring_rules (title, freq, default_sp, group_id) VALUES ('B daily', 'daily', 1, ?)").run(wsB).lastInsertRowid,
   );
   db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(ruleB, carol);
   const b1 = ensureCurrentWeek(db, wsB, "2026-11-10").sprint;
-  const bOpen = addTask(db, { title: "B carried", groupId: wsB, sprintId: b1.id, assignees: [carol], sp: 2 });
-  const bFromBacklog = addTask(db, { title: "B groomed", groupId: wsB, sprintId: null, assignees: [carol], sp: 3 });
-  const b2 = startPlanning(db, "2026-11-12", wsB); // 2026-11-16..2026-11-22
-  setStep(db, "grooming", wsB);
-  db.prepare("UPDATE tasks SET sprint_id = ? WHERE id = ?").run(b2.id, bFromBacklog);
-  schedulePlanning(db, "2026-11-12", wsB);
+  const bOpen = addTask(db, { title: "B open", groupId: wsB, sprintId: b1.id, assignees: [carol], sp: 2 });
+  const b2 = startPlanning(db, "2026-11-12", wsB); // stays in 'retro' (groomedAt == null)
+  assert.equal(b2.groomedAt, null);
 
-  const catchB = ensureCurrentWeek(db, wsB, "2026-12-02");
-  assert.equal(catchB.started, true);
-  assert.equal(catchB.rolledOver, true);
-  assert.equal(catchB.sprint.startDate, "2026-11-30");
-  assert.equal(catchB.sprint.endDate, "2026-12-06");
-  // Both b1 and b2 preserved and closed cleanly in chronological order; no ghost week for 2026-11-23.
-  assert.equal(getSprint(db, b1.id)!.status, "closed");
-  assert.equal(getSprint(db, b2.id)!.status, "closed");
+  ensureCurrentWeek(db, wsB, "2026-12-02");
+  const sprintsB = listSprints(db, wsB);
   assert.deepEqual(
-    listSprints(db, wsB).map((s) => s.startDate),
-    ["2026-11-09", "2026-11-16", "2026-11-30"],
+    sprintsB.map((s) => [s.startDate, s.status]),
+    [
+      ["2026-11-09", "closed"],
+      ["2026-11-16", "closed"],
+      ["2026-11-23", "closed"],
+      ["2026-11-30", "active"],
+    ],
   );
-  // Unfinished recurring occurrences in both b1 and b2 are marked missed.
-  const b2Rec = listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", b2.id, ruleB);
-  assert.equal(b2Rec.length, 7);
-  assert.ok(b2Rec.every((t) => t.missedAt !== null));
-  // Unfinished non-recurring tasks from both b1 and b2 carry all the way to current week catchB.
-  assert.equal(getTask(db, bOpen)!.sprintId, catchB.sprint.id);
-  assert.equal(getTask(db, bOpen)!.carriedFromSprintId, b2.id);
-  assert.equal(getTask(db, bFromBacklog)!.sprintId, catchB.sprint.id);
-  assert.equal(getTask(db, bFromBacklog)!.carriedFromSprintId, b2.id);
-  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", catchB.sprint.id, ruleB).length, 7);
+  assert.equal(sprintsB[1].id, b2.id);
+  // No retroactive recurring occurrences generated for ungroomed past b2 or skipped b3; current week b4 has 7.
+  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", b2.id, ruleB).length, 0);
+  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", sprintsB[2].id, ruleB).length, 0);
+  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", sprintsB[3].id, ruleB).length, 7);
+  assert.equal(getTask(db, bOpen)!.sprintId, sprintsB[3].id);
+  assert.equal(getTask(db, bOpen)!.carriedFromSprintId, sprintsB[2].id);
+
+  // Case 3 (wsC): existing closed intermediate sprint (Nov 16) is reused/traversed without duplicate (group_id, start_date).
+  const wsC = createGroup("Kişisel C", "private", [alice]);
+  const c1 = ensureCurrentWeek(db, wsC, "2026-11-10").sprint;
+  const cOpen = addTask(db, { title: "C open", groupId: wsC, sprintId: c1.id, assignees: [alice], sp: 2 });
+  const existingClosedId = Number(
+    db
+      .prepare(
+        `INSERT INTO sprints (number, start_date, end_date, status, goal, closed_at, group_id)
+         VALUES (2, '2026-11-16', '2026-11-22', 'closed', 'Mevcut kapalı hafta', '2026-11-22T20:00:00Z', ?)`,
+      )
+      .run(wsC).lastInsertRowid,
+  );
+  const cDoneMid = addTask(db, { title: "C done mid", groupId: wsC, sprintId: existingClosedId, assignees: [alice], sp: 5, status: "done" });
+
+  ensureCurrentWeek(db, wsC, "2026-12-02");
+  const sprintsC = listSprints(db, wsC);
+  assert.deepEqual(
+    sprintsC.map((s) => [s.startDate, s.status]),
+    [
+      ["2026-11-09", "closed"],
+      ["2026-11-16", "closed"],
+      ["2026-11-23", "closed"],
+      ["2026-11-30", "active"],
+    ],
+  );
+  assert.equal(sprintsC[1].id, existingClosedId);
+  assert.equal(sprintsC[1].goal, "Mevcut kapalı hafta");
+  assert.equal(sprintsC[1].closedAt, "2026-11-22T20:00:00Z");
+  assert.equal(sprintsC[1].members.find((m) => m.userId === alice)!.doneSpSnapshot, 5);
+  assert.equal(getTask(db, cDoneMid)!.sprintId, existingClosedId);
+  assert.equal(getTask(db, cOpen)!.sprintId, sprintsC[3].id);
+  assert.equal(getTask(db, cOpen)!.carriedFromSprintId, sprintsC[2].id);
+});
+
+test("long outage (>104 weeks) caps at most recent 104 intermediate weeks, logs warning, preserves pre-cap planned sprint, carries directly, and finishes under 2s", () => {
+  const { db, alice, bob, wsA, wsB, carol } = setupWorkspaces();
+
+  // wsA: 120-week gap (2024-08-12 -> 2026-12-02, current week 2026-11-30) with NO planned sprints.
+  const ruleA = Number(
+    db.prepare("INSERT INTO recurring_rules (title, freq, default_sp, group_id) VALUES ('Daily', 'daily', 1, ?)").run(wsA).lastInsertRowid,
+  );
+  db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(ruleA, alice);
+  const a1 = ensureCurrentWeek(db, wsA, "2024-08-13").sprint; // 2024-08-12..2024-08-18
+  db.prepare("UPDATE sprint_members SET target_sp = 11 WHERE sprint_id = ? AND user_id = ?").run(a1.id, alice);
+  db.prepare("UPDATE sprint_members SET target_sp = 7 WHERE sprint_id = ? AND user_id = ?").run(a1.id, bob);
+  const aOpen = addTask(db, { title: "Long outage open task", groupId: wsA, sprintId: a1.id, assignees: [alice], sp: 3 });
+
+  // wsB: >104-week gap WITH a user-created planned sprint older than the 104-week cap (must NOT be lost).
+  const b1 = ensureCurrentWeek(db, wsB, "2024-08-13").sprint; // 2024-08-12..2024-08-18
+  const bOpen = addTask(db, { title: "B open", groupId: wsB, sprintId: b1.id, assignees: [carol], sp: 2 });
+  const bGroomed = addTask(db, { title: "B groomed", groupId: wsB, sprintId: null, assignees: [carol], sp: 4 });
+  const bPreCapPlanned = startPlanning(db, "2024-08-15", wsB); // 2024-08-19..2024-08-25 (older than capStart 2024-12-02)
+  setStep(db, "grooming", wsB);
+  db.prepare("UPDATE tasks SET sprint_id = ? WHERE id = ?").run(bPreCapPlanned.id, bGroomed);
+  schedulePlanning(db, "2024-08-15", wsB);
+
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  let elapsedMs = 0;
+  try {
+    const t0 = performance.now();
+    const resA = ensureCurrentWeek(db, wsA, "2026-12-02");
+    const resB = ensureCurrentWeek(db, wsB, "2026-12-02");
+    elapsedMs = performance.now() - t0;
+
+    assert.equal(resA.started, true);
+    assert.equal(resA.rolledOver, true);
+    assert.equal(resB.started, true);
+    assert.equal(resB.rolledOver, true);
+  } finally {
+    console.warn = origWarn;
+  }
+
+  assert.ok(elapsedMs < 2000, `Expected < 2000ms for >104-week catch-up, got ${elapsedMs.toFixed(1)}ms`);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /104/);
+  assert.match(warnings[1], /104/);
+
+  const capStart = addDays("2026-11-30", -104 * 7); // 2024-12-02
+
+  // wsA: 1 original (2024-08-12) + 104 capped intermediate weeks (capStart..2026-11-23) + 1 current (2026-11-30) = 106.
+  const sprintsA = listSprints(db, wsA);
+  assert.equal(sprintsA.length, 106);
+  assert.equal(sprintsA[0].startDate, "2024-08-12");
+  assert.equal(sprintsA[0].status, "closed");
+  assert.equal(sprintsA[1].startDate, capStart);
+  assert.equal(sprintsA[1].status, "closed");
+  assert.equal(sprintsA[104].startDate, "2026-11-23");
+  assert.equal(sprintsA[104].status, "closed");
+  assert.equal(sprintsA[105].startDate, "2026-11-30");
+  assert.equal(sprintsA[105].status, "active");
+  // Open task carried from last real week directly into capStart, then chained to current week.
+  assert.equal(getTask(db, aOpen)!.sprintId, sprintsA[105].id);
+  assert.equal(getTask(db, aOpen)!.carriedFromSprintId, sprintsA[104].id);
+  // No recurring occurrences in any of the 104 intermediate weeks; 7 in current week.
+  const midRecCount = (
+    db
+      .prepare(
+        `SELECT count(*) AS n FROM tasks WHERE group_id = ? AND recurring_rule_id = ? AND sprint_id NOT IN (?, ?)`,
+      )
+      .get(wsA, ruleA, a1.id, sprintsA[105].id) as { n: number }
+  ).n;
+  assert.equal(midRecCount, 0);
+  assert.equal(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = ?", sprintsA[105].id, ruleA).length, 7);
+
+  // wsB: 1 original (2024-08-12) + 1 preserved pre-cap planned (2024-08-19) + 104 capped intermediate + 1 current = 107.
+  const sprintsB = listSprints(db, wsB);
+  assert.equal(sprintsB.length, 107);
+  assert.equal(sprintsB[0].id, b1.id);
+  assert.equal(sprintsB[1].id, bPreCapPlanned.id);
+  assert.equal(sprintsB[1].startDate, "2024-08-19");
+  assert.equal(sprintsB[1].status, "closed");
+  assert.equal(sprintsB[2].startDate, capStart);
+  assert.equal(sprintsB[106].startDate, "2026-11-30");
+  assert.equal(sprintsB[106].status, "active");
+  // Both original open task and pre-cap groomed task carried all the way to current week.
+  assert.equal(getTask(db, bOpen)!.sprintId, sprintsB[106].id);
+  assert.equal(getTask(db, bOpen)!.carriedFromSprintId, sprintsB[105].id);
+  assert.equal(getTask(db, bGroomed)!.sprintId, sprintsB[106].id);
+  assert.equal(getTask(db, bGroomed)!.carriedFromSprintId, sprintsB[105].id);
+
+  // Re-running after catch-up is strictly idempotent (no duplicates, no warnings).
+  const again = ensureCurrentWeek(db, wsA, "2026-12-02");
+  assert.equal(again.started, false);
+  assert.equal(again.rolledOver, false);
+  assert.equal(listSprints(db, wsA).length, 106);
+});
+
+test("multi-group catch-up independence and single event/push emission in scheduler across multi-week gap", async () => {
+  const { db, alice, bob, carol, wsA, wsB, createGroup } = setupWorkspaces();
+  const hubA = createGroup("Alice hub", "private", [alice]);
+  const hubC = createGroup("Carol hub", "private", [carol]);
+  const wsFresh = createGroup("Yeni Alan", "shared", [bob]); // zero sprint history
+
+  // wsA has a 3-week gap (Nov 9 -> Dec 2); wsB has a 1-week gap (Nov 23 -> Dec 2); hubs have 1-week gap; wsFresh has 0 history.
+  const a1 = ensureCurrentWeek(db, wsA, "2026-11-10").sprint;
+  ensureCurrentWeek(db, wsB, "2026-11-24");
+  ensureCurrentWeek(db, hubA, "2026-11-24");
+  ensureCurrentWeek(db, hubC, "2026-11-24");
+  // Cross-group bad data sitting on wsA's sprint must NOT be touched (#319).
+  const foreignTask = addTask(db, { title: "Foreign task", groupId: wsB, sprintId: a1.id, assignees: [carol], sp: 2 });
+
+  const evWsA: any[] = [];
+  const evHubA: any[] = [];
+  const evWsB: any[] = [];
+  const evHubC: any[] = [];
+  const unsubs = [
+    addClient({ userId: bob, groupId: wsA, send: (_e, d) => evWsA.push(JSON.parse(d)) }),
+    addClient({ userId: alice, groupId: hubA, send: (_e, d) => evHubA.push(JSON.parse(d)) }),
+    addClient({ userId: carol, groupId: wsB, send: (_e, d) => evWsB.push(JSON.parse(d)) }),
+    addClient({ userId: carol, groupId: hubC, send: (_e, d) => evHubC.push(JSON.parse(d)) }),
+  ];
+
+  try {
+    await tick(db, ":memory:", { date: "2026-12-02", time: "10:00", weekday: 2 });
+  } finally {
+    for (const u of unsubs) u();
+  }
+
+  // Independent sprint histories per workspace.
+  assert.deepEqual(
+    listSprints(db, wsA).map((s) => [s.startDate, s.status]),
+    [
+      ["2026-11-09", "closed"],
+      ["2026-11-16", "closed"],
+      ["2026-11-23", "closed"],
+      ["2026-11-30", "active"],
+    ],
+  );
+  assert.deepEqual(
+    listSprints(db, wsB).map((s) => [s.startDate, s.status]),
+    [
+      ["2026-11-23", "closed"],
+      ["2026-11-30", "active"],
+    ],
+  );
+  // Brand-new workspace with no history gets ONLY the current week (no intermediate weeks).
+  assert.deepEqual(
+    listSprints(db, wsFresh).map((s) => [s.startDate, s.status]),
+    [["2026-11-30", "active"]],
+  );
+  // Cross-group task untouched (#319).
+  assert.equal(getTask(db, foreignTask)!.sprintId, a1.id);
+
+  const activeA = getSprintByStatus(db, "active", wsA)!;
+  const activeB = getSprintByStatus(db, "active", wsB)!;
+
+  // Scheduler emits ONLY ONE sprint.changed, ONE planning.changed, and ONE activity per workspace (NOT per intermediate week).
+  assert.equal(evWsA.filter((e) => e.type === "sprint.changed").length, 1);
+  assert.equal(evWsA.filter((e) => e.type === "planning.changed").length, 1);
+  assert.equal(evWsA.filter((e) => e.type === "activity").length, 1);
+  assert.equal(evWsA.find((e) => e.type === "sprint.changed").data.activeSprint.id, activeA.id);
+  // Personal hub of Alice receives wsA's single event set + hubA's own single event set (never per intermediate week).
+  assert.equal(evHubA.filter((e) => e.type === "sprint.changed" && e.data.activeSprint?.id === activeA.id).length, 1);
+  assert.equal(evHubA.filter((e) => e.type === "activity" && e.data.entityId === activeA.id).length, 1);
+  // wsB and Carol's hub never receive wsA events.
+  assert.equal(evWsB.filter((e) => e.type === "sprint.changed").length, 1);
+  assert.equal(evWsB.find((e) => e.type === "sprint.changed").data.activeSprint.id, activeB.id);
+  assert.ok(!evHubC.some((e) => e.type === "sprint.changed" && e.data.activeSprint?.id === activeA.id));
+
+  // Activity table has ONLY ONE row for wsA (for activeA, none for intermediate weeks).
+  const actsA = (
+    db
+      .prepare("SELECT entity_id FROM activity WHERE entity = 'sprint' AND group_id = ?")
+      .all(wsA) as { entity_id: number }[]
+  ).map((r) => r.entity_id);
+  assert.deepEqual(actsA, [activeA.id]);
+
+  // Push notifications sent ONLY ONCE per member of wsA (for activeA, never for closed intermediate weeks).
+  const keys = sentKeys(db).filter((k) => k.startsWith("sprint-start:"));
+  assert.ok(keys.includes(`sprint-start:${activeA.id}:${alice}`));
+  assert.ok(keys.includes(`sprint-start:${activeA.id}:${bob}`));
+  for (const closed of listSprints(db, wsA).filter((s) => s.status === "closed")) {
+    assert.ok(!keys.some((k) => k.startsWith(`sprint-start:${closed.id}:`)));
+  }
+
+  // Re-running tick creates no duplicates and emits nothing more.
+  const countBefore = listSprints(db, wsA).length;
+  await tick(db, ":memory:", { date: "2026-12-02", time: "10:01", weekday: 2 });
+  assert.equal(listSprints(db, wsA).length, countBefore);
 });
 
 test("idempotency: repeated ensureCurrentWeek and tick calls create no duplicate weeks or tasks", async () => {
@@ -768,5 +1160,252 @@ test("legacy NULL-group sprint start notifies only its explicit members, never e
       sentKeys(db).filter((k) => k.startsWith("sprint-start:")),
       withMember ? [`sprint-start:${legacy}:${alice}`] : [],
     );
+  }
+});
+
+
+test("H1: scheduled legacy NULL-group sprint closes only the previous NULL-group active sprint", async () => {
+  const { db, alice, wsA } = setupWorkspaces();
+  const insert = (start: string, end: string, status: string, scheduled: string | null = null) =>
+    Number(
+      db
+        .prepare("INSERT INTO sprints (number, start_date, end_date, status, scheduled_at, group_id) VALUES (1, ?, ?, ?, ?, NULL)")
+        .run(start, end, status, scheduled)
+        .lastInsertRowid,
+    );
+  const legacyOld = insert("2026-11-02", "2026-11-08", "active");
+  const legacyNew = insert("2026-11-09", "2026-11-15", "planned", "2026-11-08T10:00:00Z");
+  const shared = ensureCurrentWeek(db, wsA, "2026-11-10").sprint; // newer id than the legacy active sprint
+  const sharedTask = addTask(db, { title: "S task", groupId: wsA, sprintId: shared.id, assignees: [alice] });
+  const legacyTask = addTask(db, { title: "legacy task", groupId: wsA, sprintId: legacyOld, assignees: [] });
+  db.prepare("UPDATE tasks SET group_id = NULL WHERE id = ?").run(legacyTask);
+
+  await tick(db, ":memory:", { date: "2026-11-10", time: "12:00", weekday: 1 });
+
+  // (a) Workspace S keeps its active week and its task.
+  assert.equal(getSprint(db, shared.id)!.status, "active");
+  assert.equal(getTask(db, sharedTask)!.sprintId, shared.id);
+  // (b) The previous legacy sprint closes; only the newly started legacy sprint is active.
+  assert.equal(getSprint(db, legacyOld)!.status, "closed");
+  assert.equal(getSprint(db, legacyNew)!.status, "active");
+  assert.deepEqual(
+    (db.prepare("SELECT id FROM sprints WHERE group_id IS NULL AND status = 'active'").all() as { id: number }[]).map((r) => r.id),
+    [legacyNew],
+  );
+  assert.equal(getTask(db, legacyTask)!.sprintId, legacyNew);
+});
+
+test("H1: finishPlanning without a workspace uses the planned sprint's own workspace", () => {
+  const { db, wsA } = setupWorkspaces();
+  const legacyOld = Number(
+    db.prepare("INSERT INTO sprints (number, start_date, end_date, status) VALUES (1, '2026-11-02', '2026-11-08', 'active')").run().lastInsertRowid,
+  );
+  const shared = ensureCurrentWeek(db, wsA, "2026-11-10").sprint;
+  const legacyNew = Number(
+    db.prepare("INSERT INTO sprints (number, start_date, end_date, status) VALUES (2, '2026-11-09', '2026-11-15', 'planned')").run().lastInsertRowid,
+  );
+  assert.equal(finishPlanning(db).id, legacyNew);
+  assert.equal(getSprint(db, shared.id)!.status, "active");
+  assert.equal(getSprint(db, legacyOld)!.status, "closed");
+});
+
+test("reopening a closed week does not pull back tasks previously carried out of it", () => {
+  const { db, alice, wsA, wsB, carol } = setupWorkspaces();
+  const week = ensureCurrentWeek(db, wsA, "2026-11-10").sprint;
+  const later = Number(
+    db
+      .prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (2, '2026-11-16', '2026-11-22', 'planned', ?)")
+      .run(wsA)
+      .lastInsertRowid,
+  );
+  const carried = addTask(db, { title: "carried", groupId: wsA, sprintId: later, assignees: [alice] });
+  db.prepare("UPDATE tasks SET carried_from_sprint_id = ? WHERE id = ?").run(week.id, carried);
+  const movedToBacklog = addTask(db, { title: "backlog", groupId: wsA, sprintId: null, assignees: [alice] });
+  db.prepare("UPDATE tasks SET carried_from_sprint_id = ? WHERE id = ?").run(week.id, movedToBacklog);
+  db.prepare("UPDATE sprints SET status = 'closed', closed_at = ? WHERE id = ?").run("2026-11-11T10:00:00Z", week.id);
+  const other = ensureCurrentWeek(db, wsB, "2026-11-10").sprint;
+  const otherTask = addTask(db, { title: "other", groupId: wsB, sprintId: other.id, assignees: [carol] });
+
+  const reopened = ensureCurrentWeek(db, wsA, "2026-11-12").sprint;
+  assert.equal(reopened.id, week.id);
+  assert.equal(reopened.status, "active");
+  assert.equal(getTask(db, carried)!.sprintId, later);
+  assert.equal(getTask(db, movedToBacklog)!.sprintId, null);
+  assert.equal(getTask(db, otherTask)!.sprintId, other.id);
+});
+
+test("outage over 104 weeks carries every open task directly into the first created intermediate week", () => {
+  const { db, alice, wsA, wsB, carol } = setupWorkspaces();
+  const first = ensureCurrentWeek(db, wsA, "2024-08-13").sprint;
+  const open = [
+    addTask(db, { title: "todo", groupId: wsA, sprintId: first.id, assignees: [alice], status: "todo" }),
+    addTask(db, { title: "in progress", groupId: wsA, sprintId: first.id, assignees: [alice], status: "in_progress" }),
+    addTask(db, { title: "another todo", groupId: wsA, sprintId: first.id, assignees: [], status: "todo" }),
+  ];
+  const backlog = addTask(db, { title: "backlog", groupId: wsA, sprintId: null, assignees: [alice] });
+  const done = addTask(db, { title: "done", groupId: wsA, sprintId: first.id, assignees: [alice], status: "done" });
+  const cancelled = addTask(db, { title: "cancelled", groupId: wsA, sprintId: first.id, assignees: [alice], cancelledAt: "2024-08-14T10:00:00Z" });
+  const other = ensureCurrentWeek(db, wsB, "2026-11-30").sprint;
+  const foreign = addTask(db, { title: "foreign", groupId: wsB, sprintId: first.id, assignees: [carol] });
+
+  db.exec(`CREATE TEMP TABLE carry_trace (task_id INTEGER, old_sprint INTEGER, new_sprint INTEGER, carried_from INTEGER);
+    CREATE TEMP TRIGGER trace_carry AFTER UPDATE OF sprint_id ON tasks
+    WHEN OLD.sprint_id IS NOT NEW.sprint_id
+    BEGIN
+      INSERT INTO carry_trace VALUES (NEW.id, OLD.sprint_id, NEW.sprint_id, NEW.carried_from_sprint_id);
+    END;`);
+
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  try {
+    ensureCurrentWeek(db, wsA, "2026-12-02");
+  } finally {
+    console.warn = original;
+  }
+  assert.equal(warnings.length, 1);
+  const weeks = listSprints(db, wsA).sort((a, b) => a.startDate.localeCompare(b.startDate));
+  assert.equal(weeks.length, 106);
+  const firstCreated = weeks[1];
+  assert.equal(firstCreated.startDate, addDays("2026-11-30", -104 * 7));
+
+  for (const id of open) {
+    const trace = db.prepare("SELECT old_sprint, new_sprint, carried_from FROM carry_trace WHERE task_id = ? ORDER BY rowid").all(id) as {
+      old_sprint: number; new_sprint: number; carried_from: number;
+    }[];
+    assert.deepEqual(
+      { ...trace[0] },
+      { old_sprint: first.id, new_sprint: firstCreated.id, carried_from: first.id },
+    );
+    assert.equal(trace.length, 105);
+    assert.equal(getTask(db, id)!.sprintId, weeks[105].id);
+  }
+  assert.equal(getTask(db, open[1])!.status, "in_progress");
+  assert.equal(getTask(db, backlog)!.sprintId, null);
+  assert.equal(getTask(db, done)!.sprintId, first.id);
+  assert.equal(getTask(db, cancelled)!.sprintId, first.id);
+  assert.equal(getTask(db, foreign)!.sprintId, first.id);
+  assert.equal(getSprint(db, other.id)!.status, "active");
+});
+
+test("concurrent catch-up and reruns reuse existing weeks without violating the unique week index", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { spawn } = await import("node:child_process");
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "la-week-race-"));
+  const dbPath = path.join(dir, "test.db");
+  let db: DB | null = null;
+  try {
+    db = openDb(dbPath);
+    const groups = [1, 2].map((n) =>
+      Number(db!.prepare("INSERT INTO groups (name, kind, is_personal) VALUES (?, 'shared', 0)").run("G" + n).lastInsertRowid),
+    );
+    const initial = groups.map((g) => ensureCurrentWeek(db!, g, "2026-11-10").sprint);
+    const tasks = groups.map((g, i) => addTask(db!, { title: "open " + g, groupId: g, sprintId: initial[i].id, assignees: [] }));
+    const closed = Number(
+      db.prepare("INSERT INTO sprints (number, start_date, end_date, status, closed_at, group_id) VALUES (2, '2026-11-16', '2026-11-22', 'closed', '2026-11-22T20:00:00Z', ?)").run(groups[0]).lastInsertRowid,
+    );
+    const planned = Number(
+      db.prepare("INSERT INTO sprints (number, start_date, end_date, status, groomed_at, group_id) VALUES (3, '2026-11-23', '2026-11-29', 'planned', '2026-11-15T10:00:00Z', ?)").run(groups[0]).lastInsertRowid,
+    );
+
+    const moduleUrl = new URL("../src/domain/sprint.ts", import.meta.url).href;
+    const dbUrl = new URL("../src/db/db.ts", import.meta.url).href;
+    const gate = path.join(dir, "go");
+    const children = [0, 1, 2].map(() => {
+      const ready = path.join(dir, "ready-" + Math.random().toString(36).slice(2));
+      const code = `
+        import fs from "node:fs";
+        const { openDb } = await import(process.env.DB_URL);
+        const { ensureAllWeeks } = await import(process.env.SPRINT_URL);
+        const db = openDb(process.env.TEST_DB);
+        fs.writeFileSync(process.env.READY, "1");
+        const wait = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync(process.env.GATE)) Atomics.wait(wait, 0, 0, 5);
+        const results = ensureAllWeeks(db, "2026-12-02");
+        console.log(JSON.stringify(results.map((r) => r.started)));
+        db.close();
+      `;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+        env: { ...process.env, DB_URL: dbUrl, SPRINT_URL: moduleUrl, TEST_DB: dbPath, READY: ready, GATE: gate },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (c) => { out += c; });
+      child.stderr.on("data", (c) => { err += c; });
+      const done = new Promise<boolean[]>((resolve, reject) => {
+        child.on("error", reject);
+        child.on("close", (status) => {
+          if (status !== 0) reject(new Error("child failed: " + err + out));
+          else resolve(JSON.parse(out.trim().split(String.fromCharCode(10)).pop()!));
+        });
+      });
+      return { child, ready, done };
+    });
+    try {
+      const deadline = Date.now() + 15000;
+      while (!children.every((c) => fs.existsSync(c.ready))) {
+        if (Date.now() > deadline) throw new Error("children did not become ready");
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      fs.writeFileSync(gate, "1");
+      const results = await Promise.all(children.map((c) => c.done));
+      // Each workspace starts the new week in exactly one of the competing processes.
+      assert.equal(results.flat().filter(Boolean).length, 2);
+    } finally {
+      for (const c of children) if (c.child.exitCode === null) c.child.kill();
+    }
+
+    const state = () => JSON.stringify({
+      sprints: db!.prepare("SELECT * FROM sprints ORDER BY id").all(),
+      tasks: db!.prepare("SELECT id, sprint_id, carried_from_sprint_id FROM tasks ORDER BY id").all(),
+    });
+    const before = state();
+    for (let i = 0; i < 2; i++) {
+      assert.ok(ensureAllWeeks(db, "2026-12-02").every((r) => !r.started));
+    }
+    assert.equal(state(), before);
+
+    for (const [i, g] of groups.entries()) {
+      const rows = db.prepare("SELECT id, start_date, status FROM sprints WHERE group_id = ? ORDER BY start_date").all(g) as {
+        id: number; start_date: string; status: string;
+      }[];
+      assert.deepEqual(rows.map((r) => r.start_date), ["2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30"]);
+      assert.deepEqual(rows.map((r) => r.status), ["closed", "closed", "closed", "active"]);
+      assert.equal(getTask(db, tasks[i])!.sprintId, rows[3].id);
+      assert.equal(getTask(db, tasks[i])!.carriedFromSprintId, rows[2].id);
+      if (i === 0) {
+        assert.equal(rows[1].id, closed);
+        assert.equal(rows[2].id, planned);
+      }
+    }
+    assert.deepEqual(
+      db.prepare("SELECT group_id, start_date FROM sprints WHERE group_id IS NOT NULL GROUP BY group_id, start_date HAVING count(*) > 1").all(),
+      [],
+    );
+
+    // The unique index is still enforced, and another connection cannot write while BEGIN IMMEDIATE holds the lock.
+    assert.throws(
+      () => db!.prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (99, '2026-11-16', '2026-11-22', 'closed', ?)").run(groups[0]),
+      /UNIQUE constraint failed/,
+    );
+    const locker = new DatabaseSync(dbPath);
+    try {
+      locker.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;");
+      db.exec("PRAGMA busy_timeout = 0;");
+      const locked = state();
+      assert.throws(() => ensureCurrentWeek(db!, groups[0], "2026-12-09"), /locked|busy/i);
+      assert.equal(state(), locked);
+      locker.exec("ROLLBACK");
+    } finally {
+      locker.close();
+    }
+    assert.equal(ensureCurrentWeek(db, groups[0], "2026-12-09").sprint.startDate, "2026-12-07");
+  } finally {
+    if (db) db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

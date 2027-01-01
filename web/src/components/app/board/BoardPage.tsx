@@ -167,6 +167,14 @@ export default function BoardPage() {
     // Desktop: the board fits the screen; only the columns scroll.
     <div className="flex flex-col gap-3 md:h-[calc(100dvh-6rem-1px)]">
       <CompactSprintHeader sprint={sprint} tasks={sprintTasks.filter((t) => !t.cancelledAt)} />
+      {state.bootstrapError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+          <span>Veriler yenilenemedi. Gösterilen bilgiler güncel olmayabilir.</span>
+          <Button type="button" variant="outline" size="sm" onClick={handleRetry} disabled={retrying}>
+            Tekrar dene
+          </Button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <ViewTabs />
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
