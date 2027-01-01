@@ -387,14 +387,15 @@ test("POST /api/suggest in-memory cache does not leak across workspaces", async 
     assert.ok(!carolCache.data.basedOn.includes("Gizli boşanma avukatı görüşmesi"));
     assert.equal(chatCalls, 1);
 
-    // Alice in P_Alice must NOT hit Shared S's cache entry either.
+    // Alice in P_Alice must NOT hit Shared S's cache entry. Her assigned S task is visible in the hub,
+    // but its foreign category is not mapped without an equivalent in P_Alice.
     const alicePrivCache = await call("POST", "/api/suggest", { title: "Önbellek izolasyon testi" }, sAlice, {
       "x-group-id": String(pAlice),
     });
     assert.equal(alicePrivCache.status, 200);
     assert.notEqual(alicePrivCache.data.categoryId, sharedCatId);
     assert.notEqual(alicePrivCache.data.source, "history");
-    assert.ok(!alicePrivCache.data.basedOn.includes("Gizli boşanma avukatı görüşmesi"));
+    assert.ok(alicePrivCache.data.basedOn.includes("Gizli boşanma avukatı görüşmesi"));
     assert.equal(chatCalls, 2);
   } finally {
     globalThis.fetch = origFetch;

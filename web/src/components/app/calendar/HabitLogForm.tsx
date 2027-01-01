@@ -78,9 +78,10 @@ function NewHabit({
   const [masters, setMasters] = useState<{ id: number; name: string }[]>([]);
   useEffect(() => {
     let alive = true;
+    setMasters([]);
     const t = setTimeout(() => {
       void api
-        .get<{ id: number; name: string }[]>(`/api/masters?kind=habit_${kind}&q=${encodeURIComponent(name)}`)
+        .get<{ id: number; name: string }[]>(`/api/masters?kind=habit_${kind}&q=${encodeURIComponent(name)}`, groupId)
         .then((list) => alive && setMasters(list))
         .catch(() => {});
     }, 120);
@@ -88,7 +89,7 @@ function NewHabit({
       alive = false;
       clearTimeout(t);
     };
-  }, [kind, name]);
+  }, [kind, name, groupId]);
   const create = async () => {
     if (!name.trim()) return;
     onCreated(await api.post<BadHabit>("/api/habits", { name, color, kind, groupId }));

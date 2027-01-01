@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { DB } from "../db/db.ts";
 import { available, rateLimited, take } from "./quota.ts";
+import { mappedCategorySql, taskScope, type SuggestScope } from "./suggestScope.ts";
 
 export const EMBED_DIMS = 256;
 /** Texts per batch request. Google counts each text as one request (100 per minute on the free tier). */
@@ -174,44 +175,33 @@ export interface SimilarTask {
   score: number;
 }
 
-/** The k most similar tasks in the workspace (plus legacy NULL group_id) that have a category or SP (not cancelled), best first. */
+/** The k most similar visible tasks that have a category or SP (not cancelled), best first. Category ids map to the active workspace. */
 export function nearestTasks(
   db: DB,
   query: Float32Array,
   model: string,
   k = 5,
   excludeId: number | null = null,
-  groupId: number | null = null,
+  scope: SuggestScope | null = null,
 ): SimilarTask[] {
-  const rows = (
-    groupId != null
-      ? db
-          .prepare(
-            `SELECT t.id, t.title, c.id AS category_id, t.points, e.vector
-             FROM task_embeddings e
-             JOIN tasks t ON t.id = e.task_id
-             LEFT JOIN categories c ON c.id = t.category_id AND (c.group_id = ? OR c.group_id IS NULL)
-             WHERE e.model = ?
-               AND t.cancelled_at IS NULL
-               AND (t.group_id = ? OR t.group_id IS NULL)
-               AND (c.id IS NOT NULL OR t.points IS NOT NULL)
-               AND t.id != ?`,
-          )
-          .all(groupId, model, groupId, excludeId ?? 0)
-      : db
-          .prepare(
-            `SELECT t.id, t.title, c.id AS category_id, t.points, e.vector
-             FROM task_embeddings e
-             JOIN tasks t ON t.id = e.task_id
-             LEFT JOIN categories c ON c.id = t.category_id AND c.group_id IS NULL
-             WHERE e.model = ?
-               AND t.cancelled_at IS NULL
-               AND t.group_id IS NULL
-               AND (c.id IS NOT NULL OR t.points IS NOT NULL)
-               AND t.id != ?`,
-          )
-          .all(model, excludeId ?? 0)
-  ) as { id: number; title: string; category_id: number | null; points: number | null; vector: Uint8Array }[];
+  const cat = mappedCategorySql("t", scope?.groupId ?? 0);
+  const tasks = scope ? taskScope(scope) : { sql: "(t.group_id IS NULL)", params: [] };
+  const rows = db
+    .prepare(
+      `SELECT id, title, category_id, points, vector FROM (
+         SELECT t.id, t.title, ${cat.sql} AS category_id, t.points, e.vector, t.cancelled_at
+         FROM task_embeddings e
+         JOIN tasks t ON t.id = e.task_id
+         WHERE e.model = ? AND (${tasks.sql}) AND t.id != ?
+       ) WHERE cancelled_at IS NULL AND (category_id IS NOT NULL OR points IS NOT NULL)`,
+    )
+    .all(...cat.params, model, ...tasks.params, excludeId ?? 0) as {
+    id: number;
+    title: string;
+    category_id: number | null;
+    points: number | null;
+    vector: Uint8Array;
+  }[];
   const seen = new Set<string>();
   return rows
     .map((r) => ({ id: r.id, title: r.title, categoryId: r.category_id, sp: r.points, score: dot(query, fromBlob(r.vector)) }))

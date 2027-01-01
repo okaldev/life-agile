@@ -30,8 +30,16 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, quiet = false, retried = false): Promise<T> {
-  const gid = getStoredGroupId();
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  quiet = false,
+  retried = false,
+  groupId?: number | null,
+): Promise<T> {
+  const explicit = groupId !== undefined;
+  const gid = explicit ? groupId : getStoredGroupId();
   const res = await fetch(path, {
     method,
     headers: {
@@ -48,7 +56,7 @@ async function request<T>(method: string, path: string, body?: unknown, quiet = 
     throw new ApiError(401, "unauthorized");
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 403 && (data as { error?: string }).error === "forbidden group" && gid != null && !retried) {
+  if (res.status === 403 && (data as { error?: string }).error === "forbidden group" && gid != null && !retried && !explicit) {
     setStoredGroupId(null);
     return request<T>(method, path, body, quiet, true);
   }
@@ -61,7 +69,7 @@ async function request<T>(method: string, path: string, body?: unknown, quiet = 
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>("GET", path),
+  get: <T>(path: string, groupId?: number | null) => request<T>("GET", path, undefined, false, false, groupId),
   post: <T>(path: string, body: unknown = {}) => request<T>("POST", path, body),
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
   put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),

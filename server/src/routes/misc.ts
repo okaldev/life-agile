@@ -23,6 +23,7 @@ import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, listUserGroups, resolveTargetSync, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster, searchMasters, type MasterKind } from "../domain/masters.ts";
 import { generateOccurrences, syncFutureOccurrences } from "../domain/recurrence.ts";
+import { suggestScope } from "../domain/suggestScope.ts";
 import { ensureCurrentWeek } from "../domain/sprint.ts";
 import { timeZone, today } from "../domain/time.ts";
 import { mergeViewerGroups, recurringViewerGroups, syncedGroupViewers, taskViewerGroupsBatch, userGroupIds } from "../domain/visibility.ts";
@@ -247,12 +248,12 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   });
   app.get("/bootstrap", (c) => c.json(bootstrap(db, cfg, c)));
 
-  // Predefined seed templates plus active workspace items (habits, recurring rules, categories, ordinary presets)
+  // Predefined seed templates plus custom items visible in the active view
   app.get("/masters", (c) => {
     const kind = c.req.query("kind") as MasterKind;
     if (!["habit_good", "habit_bad", "recurring", "category", "ordinary"].includes(kind)) throw new HttpError(400, "invalid kind");
     const q = c.req.query("q") ?? "";
-    return c.json(searchMasters(db, kind, q, 8, c.get("groupId")));
+    return c.json(searchMasters(db, kind, q, 8, suggestScope(db, c.get("groupId"), c.get("user").id)));
   });
 
   // Categories

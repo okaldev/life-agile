@@ -1,7 +1,8 @@
 // Master template catalog for habits, recurring rules, categories, and ordinary presets.
 // Predefined seed templates are globally shared with fixed names and base weights;
-// custom names, spellings, and usage counts stay scoped to the active workspace.
+// custom names, spellings, and usage counts stay scoped to the visible records of the active view.
 import type { DB } from "../db/db.ts";
+import { habitScope, recurringScope, taskScope, type SuggestScope } from "./suggestScope.ts";
 
 export type MasterKind = "habit_good" | "habit_bad" | "recurring" | "category" | "ordinary";
 
@@ -68,56 +69,63 @@ export function normalizeMasterName(raw: string): string {
     .replace(/\s+/g, " ");
 }
 
-function workspaceMasterRows(db: DB, kind: MasterKind, groupId: number): { name: string }[] {
+/** Custom master rows visible in `scope` (plus legacy NULL group_id), with record-level user scoping. */
+function workspaceMasterRows(db: DB, kind: MasterKind, scope: SuggestScope): { name: string }[] {
   switch (kind) {
     case "habit_good":
+    case "habit_bad": {
+      const h = habitScope(scope);
       return db
         .prepare(
-          `SELECT name FROM bad_habits
-           WHERE kind = 'good' AND (group_id = ? OR group_id IS NULL)
-           ORDER BY archived_at IS NOT NULL, id DESC`,
+          `SELECT h.name FROM bad_habits h
+           WHERE h.kind = ? AND (${h.sql})
+           ORDER BY h.archived_at IS NOT NULL, h.id DESC`,
         )
-        .all(groupId) as { name: string }[];
-    case "habit_bad":
+        .all(kind === "habit_good" ? "good" : "bad", ...h.params) as { name: string }[];
+    }
+    case "recurring": {
+      const r = recurringScope(scope);
       return db
         .prepare(
-          `SELECT name FROM bad_habits
-           WHERE kind = 'bad' AND (group_id = ? OR group_id IS NULL)
-           ORDER BY archived_at IS NOT NULL, id DESC`,
+          `SELECT r.title AS name FROM recurring_rules r
+           WHERE r.deleted_at IS NULL AND (${r.sql})
+           ORDER BY r.active DESC, r.id DESC`,
         )
-        .all(groupId) as { name: string }[];
-    case "recurring":
+        .all(...r.params) as { name: string }[];
+    }
+    case "category": {
+      // Active workspace categories plus categories of visible synced tasks.
+      const t = taskScope(scope);
       return db
-        .prepare(
-          `SELECT title AS name FROM recurring_rules
-           WHERE deleted_at IS NULL AND (group_id = ? OR group_id IS NULL)
-           ORDER BY active DESC, id DESC`,
-        )
-        .all(groupId) as { name: string }[];
-    case "category":
-      return db
-        .prepare(
-          `SELECT name FROM categories
+        .prepare(`
+          SELECT name FROM categories
            WHERE group_id = ? OR group_id IS NULL
-           ORDER BY archived ASC, id DESC`,
-        )
-        .all(groupId) as { name: string }[];
-    case "ordinary":
+              OR id IN (
+                SELECT c.id FROM tasks t JOIN categories c ON c.id = t.category_id AND c.group_id = t.group_id
+                WHERE t.group_id <> ? AND t.cancelled_at IS NULL AND (${t.sql})
+              )
+           ORDER BY archived ASC, id DESC
+        `)
+        .all(scope.groupId, scope.groupId, ...t.params) as { name: string }[];
+    }
+    case "ordinary": {
+      const ph = scope.ordinaryGroupIds.map(() => "?").join(",");
       return db
         .prepare(
           `SELECT name FROM ordinary_presets
-           WHERE archived = 0 AND (group_id = ? OR group_id IS NULL)
+           WHERE archived = 0 AND (group_id IN (${ph}) OR group_id IS NULL)
            ORDER BY id DESC`,
         )
-        .all(groupId) as { name: string }[];
+        .all(...scope.ordinaryGroupIds) as { name: string }[];
+    }
   }
 }
 
 /**
- * Prefix-first Turkish-folded search over predefined seed templates plus custom items from `groupId`
+ * Prefix-first Turkish-folded search over predefined seed templates plus custom items visible in `scope`
  * (and legacy NULL group_id). Never exposes other workspaces' custom names, spellings, or usage counts.
  */
-export function searchMasters(db: DB, kind: MasterKind, query: string, limit = 8, groupId?: number | null): MasterTemplate[] {
+export function searchMasters(db: DB, kind: MasterKind, query: string, limit = 8, scope?: SuggestScope | null): MasterTemplate[] {
   const norm = normalizeMasterName(query);
   const seeds = SEED_MASTERS[kind];
   const seedNorms = seeds.map((s) => normalizeMasterName(s.name));
@@ -148,8 +156,8 @@ export function searchMasters(db: DB, kind: MasterKind, query: string, limit = 8
     });
   }
 
-  if (groupId != null) {
-    for (const r of workspaceMasterRows(db, kind, groupId)) {
+  if (scope) {
+    for (const r of workspaceMasterRows(db, kind, scope)) {
       const rn = normalizeMasterName(r.name);
       if (!rn) continue;
       const existing = byNorm.get(rn);
