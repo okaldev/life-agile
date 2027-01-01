@@ -669,4 +669,14 @@ export const MIGRATIONS: Migration[] = [
   migration39,
   // 40: partial unique index preventing duplicate sprints per (group_id, start_date).
   migration40,
+  // 41: track tasks moved during an open planning session so cancel reverts only wizard moves.
+  `
+  CREATE TABLE IF NOT EXISTS planning_session_moves (
+    sprint_id INTEGER NOT NULL REFERENCES sprints(id) ON DELETE CASCADE,
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    from_sprint_id INTEGER REFERENCES sprints(id) ON DELETE SET NULL,
+    PRIMARY KEY (sprint_id, task_id)
+  );
+  CREATE INDEX IF NOT EXISTS planning_session_moves_task ON planning_session_moves(task_id);
+  `,
 ];

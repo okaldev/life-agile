@@ -5,7 +5,7 @@ import { migrate, openDb } from "../src/db/db.ts";
 import { MIGRATIONS } from "../src/db/migrations.ts";
 import { getTask, setAssignees } from "../src/db/repo.ts";
 import { addBlock, computeProgress, setBlockStatus } from "../src/domain/blocks.ts";
-import { cancelPlanning, finishPlanning, setStep, startPlanning } from "../src/domain/sprint.ts";
+import { activatePlannedSprint, cancelPlanning, setStep, startPlanning } from "../src/domain/sprint.ts";
 
 /** A database in the v1 schema, like production before this change. */
 function v1Db(): DatabaseSync {
@@ -110,14 +110,14 @@ test("sprint close marks unfinished recurring occurrences missed", () => {
   db.exec("INSERT INTO recurring_rules (title, freq, start_time, end_time) VALUES ('Spor', 'daily', '07:00', '08:00')");
   db.exec("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (1, 1)");
   const s1 = startPlanning(db, "2026-11-15");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const occ = db.prepare("SELECT id FROM tasks WHERE sprint_id = ? ORDER BY occurrence_date").all(s1.id) as any[];
   assert.equal(occ.length, 7);
   assert.equal(getTask(db, occ[0].id)!.blocks.length, 1);
   setBlockStatus(db, getTask(db, occ[0].id)!.blocks[0].id, "done");
   startPlanning(db, "2026-11-22");
   setStep(db, "grooming");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const states = occ.map((o) => getTask(db, o.id)!);
   assert.equal(states[0].status, "done");
   assert.ok(states.slice(1).every((t) => t.missedAt && t.blocks[0].status === "missed"));
@@ -130,7 +130,7 @@ test("planning moves next-week occurrences instead of duplicating; cancel moves 
   db.exec("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (1, 1)");
   // Like production: sprint 1 was opened for 16-22 Nov, then its dates were moved to 9-15 Nov.
   const s1 = startPlanning(db, "2026-11-15");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   db.exec(`UPDATE sprints SET start_date = '2026-11-09', end_date = '2026-11-15' WHERE id = ${s1.id}`);
   const occ = (sprintId: number) =>
     (db.prepare("SELECT count(*) AS n FROM tasks WHERE sprint_id = ? AND recurring_rule_id = 1").get(sprintId) as any).n;
@@ -149,7 +149,7 @@ test("planning moves next-week occurrences instead of duplicating; cancel moves 
 
   startPlanning(db, "2026-11-15");
   setStep(db, "grooming");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const closed = db.prepare("SELECT count(*) AS n FROM tasks WHERE sprint_id = ? AND missed_at IS NOT NULL").get(s1.id) as any;
   assert.equal(closed.n, 0); // next-week occurrences were not marked missed
 });

@@ -351,6 +351,14 @@ export interface Sprint {
   members: SprintMember[];
 }
 
+export interface WeekSummary {
+  id: number;
+  number: number;
+  startDate: string;
+  endDate: string;
+  status: SprintStatus;
+}
+
 export interface RecurringRule {
   id: number;
   title: string;
@@ -485,6 +493,8 @@ export interface Bootstrap {
   plannedSprint: Sprint | null;
   /** Active sprint IDs whose tasks belong to the current week (includes shared groups' active sprints in Kişisel). */
   activeSprintIds?: number[];
+  /** Current week and existing future weeks of the active workspace, ordered by startDate. */
+  weeks?: WeekSummary[];
   tasks: Task[];
   recurringRules: RecurringRule[];
   presence: Presence[];

@@ -297,6 +297,7 @@ export const MCP_TOOLS: McpTool[] = [
         description: { type: "string", description: "Optional task description." },
         assigneeIds: { type: "array", items: { type: "integer" }, description: "Assignee user IDs (default: [current user])." },
         sprintId: { type: ["integer", "null"], description: "Sprint ID, or null for backlog." },
+        weekStart: { type: ["string", "null"], description: "Optional week date YYYY-MM-DD (normalized to Monday); creates future week if missing." },
         categoryId: { type: ["integer", "null"], description: "Category ID." },
         epicId: { type: ["integer", "null"], description: "Epic ID." },
         sp: SP_SCHEMA,
@@ -319,6 +320,7 @@ export const MCP_TOOLS: McpTool[] = [
         "description",
         "assigneeIds",
         "sprintId",
+        "weekStart",
         "categoryId",
         "epicId",
         "sp",
@@ -351,6 +353,7 @@ export const MCP_TOOLS: McpTool[] = [
         categoryId: { type: ["integer", "null"] },
         epicId: { type: ["integer", "null"] },
         sprintId: { type: ["integer", "null"], description: "Sprint ID or null to move to backlog." },
+        weekStart: { type: ["string", "null"], description: "Optional week date YYYY-MM-DD (normalized to Monday); creates future week if missing." },
         dueDate: { type: ["string", "null"] },
         assigneeIds: { type: "array", items: { type: "integer" } },
         progressManual: { type: ["integer", "null"], minimum: 0, maximum: 100 },
@@ -372,6 +375,7 @@ export const MCP_TOOLS: McpTool[] = [
         "categoryId",
         "epicId",
         "sprintId",
+        "weekStart",
         "dueDate",
         "assigneeIds",
         "progressManual",
@@ -897,7 +901,21 @@ export const MCP_TOOLS: McpTool[] = [
     },
   },
 
-  // --- Sprints, Epics, Retro & Metrics (8) ---
+  // --- Sprints, Epics, Retro & Metrics (9) ---
+  {
+    name: "list_weeks",
+    description: "List the workspace's current week and all existing future weeks, ordered by startDate.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupId: GROUP_ID_SCHEMA,
+      },
+      additionalProperties: false,
+    },
+    async run(args, { call }) {
+      return call("GET", "/weeks", undefined, optGroupId(args));
+    },
+  },
   {
     name: "list_sprints",
     description: "List all sprints in a workspace with member targets and SP statistics.",

@@ -5,7 +5,7 @@ Code: `server/src/domain/sprint.ts`, `server/src/routes/planning.ts`, `web/src/c
 ## Lifecycle
 
 ```
-(Monday 00:00 / first access) --ensureCurrentWeek--> active --(optional planning)--> (active + planned) --Monday 00:00 or start--> closed + active
+(Monday 00:00 / first access) --ensureCurrentWeek--> active --(optional planning)--> (active + planned) --Monday 00:00--> closed + active
                                                        \--(no planning, Monday 00:00)--> closed + new active
 ```
 
@@ -19,9 +19,11 @@ Code: `server/src/domain/sprint.ts`, `server/src/routes/planning.ts`, `web/src/c
   - **Existing closed week**: if a closed sprint already exists for the current week's `start_date`, `ensureCurrentWeek` reopens and reuses it (preserving its id, goal, retro items, and tasks; clearing `closed_at`; extending `end_date` to Sunday if it ended before today; carrying open work from any overdue active sprint; adding missing members and recurring occurrences) instead of advancing to a future week. Tasks previously carried out of that week are not pulled back, preserving their later state and user choices. Reused closed or planned sprints keep their original sprint `number` while newly created weeks receive `max(number) + 1`, so sprint numbers may not follow chronological `start_date` order when existing weeks are reused.
   - **Workspace scoping**: workspace-scoped `active` and `planned` sprint lookups match only `group_id = gid` and exclude legacy `group_id IS NULL` sprints. Legacy `NULL`-group sprints are matched only by explicit `groupId = null` (or unscoped internal calls with `groupId = undefined`).
   - Repeated calls for the same week are idempotent; a partial unique index `sprints_group_start_date` on `sprints(group_id, start_date) WHERE group_id IS NOT NULL` guards against duplicates (migration 40 warns and retries on later boots if legacy duplicates exist, without modifying data).
-- Week of a newly planned sprint (`POST /api/planning/start`): `ensureCurrentWeek` runs first so planning always targets the upcoming week (after the active week).
-- Only one planning session exists at a time per workspace. It is the `planned` sprint with `planning_step` not NULL.
-- A user can cancel planning. The `planned` sprint is deleted. Task moves done in grooming go back (tasks return to their origin).
+- Week of a newly planned sprint (`POST /api/planning/start`): `ensureCurrentWeek` runs first so planning always targets the upcoming week (after the active week). If that upcoming week already exists (for example from attaching a task via `weekStart`), planning reuses it.
+- **Future week attachment without planning**: `POST /api/tasks` and `PATCH /api/tasks/:id` accept optional `weekStart` (YYYY-MM-DD, normalized to Monday). Current week binds to the active week; any future Monday binds to that workspace's week sprint, creating a `'planned'` row if missing (inheriting member targets). Past weeks return HTTP 400 (including `PATCH` with a closed/past `sprintId`). `GET /api/weeks` lists the active week and all existing future weeks ordered by `startDate`, and `/api/bootstrap` loads tasks from all open (active + future planned) weeks.
+- Only one planning session exists at a time per workspace. Planning lookups (`getPlanningSprint`) prefer a planned sprint with `planning_step` or `scheduled_at` set, else the planned sprint for the week right after the active week, so far-future weeks never hijack planning or bootstrap.
+- A user can cancel planning (`POST /api/planning/cancel`). The planned week record stays (`planning_step = NULL`, `scheduled_at = NULL`, `groomed_at = NULL`). Only tasks moved during that planning session (tracked in `planning_session_moves`, migration 41) and tasks carried from the active week revert to their origin; tasks attached outside the wizard (such as via `weekStart`) and generated recurring occurrences stay.
+- **Retro without planning**: The active week's retro (`GET/POST /api/retro/:sprintId`, `PATCH/DELETE /api/retro/items/:id`) is always writable without starting planning, and is embedded directly in the Dashboard ("Bu hafta") with the same three columns as the planning wizard.
 
 ## Wizard steps
 
@@ -53,21 +55,17 @@ Both users see the same step. `planning_step` is stored on the planned sprint an
 - Sprint goal input.
 - Unestimated tasks are allowed but shown as a warning.
 
-### 4. Start (`start`)
+### 4. Save plan (`start`)
 - Summary: task count, SP per person, targets, goal.
-- When the sprint week has not begun yet (`startDate > today`), two options: **Zamanında başlat** (schedule) and **Şimdi başlat** (start now). Otherwise only "Sprinti başlat".
-- "Şimdi başlat" / "Sprinti başlat":
-  1. Active sprint: snapshot `done_sp_snapshot` per member, `status=closed`, `closed_at=now`. Recurring occurrences that are not done get `missed_at` and their planned parts become `missed`.
-  2. Planned sprint: `status=active`, `planning_step=NULL`.
-  3. Broadcast `sprint.changed`. Both clients go to the board.
+- Single action: **Planı kaydet** (`POST /api/planning/finish`). Early start ("Şimdi başlat") is removed: saving the plan runs `enterGrooming` if needed, sets `planning_step = NULL` and `scheduled_at = now` (same saved state as `POST /api/planning/schedule`), clears `planning_session_moves`, and keeps the current week active. Calling finish again on a saved plan is idempotent.
 
-### Scheduled start (planning early)
+### Saved plan (automatic Monday 00:00 start)
 
-- "Zamanında başlat" (`POST /api/planning/schedule`): the planned sprint gets `scheduled_at`, `planning_step=NULL`; the wizard closes. Refused when the week has begun.
-- Until the start, the active sprint keeps running. Tasks carried in grooming are already in the planned sprint, but the board and the calendar side panel still show them as work of the running week (`isActiveWork`, `web/src/lib/store.tsx`).
-- The scheduler (`server/src/jobs/scheduler.ts`, every minute) runs `ensureAllWeeks(db, now.date)` independently for every workspace. When a workspace starts or rolls over a week (including after multi-week offline catch-up), it writes one group-scoped activity row, broadcasts one `sprint.changed` and one `planning.changed` to that workspace and its members' personal hubs (`groupAndPersonalHubs`), and sends one "Hafta N başladı" push per workspace member on actual rollover or Monday start (no per-intermediate-week events and no mid-week bootstrap spam for brand-new workspaces).
+- Both `POST /api/planning/finish` and `POST /api/planning/schedule` save the plan so it starts automatically at Monday 00:00 of its start date via `ensureCurrentWeek` / the scheduler, reusing the existing planned row (no duplicate `(group_id, start_date)` weeks).
+- Until Monday 00:00, the active sprint keeps running. Tasks carried in grooming are already in the planned sprint, but the board and the calendar side panel still show them as work of the running week (`isActiveWork`, `web/src/lib/store.tsx`).
+- The scheduler (`server/src/jobs/scheduler.ts`, every minute) runs `ensureAllWeeks(db, now.date)` independently for every workspace. Legacy `NULL`-group due scheduled sprints still activate via the internal `activatePlannedSprint` path. When a workspace starts or rolls over a week (including after multi-week offline catch-up), it writes one group-scoped activity row, broadcasts one `sprint.changed` and one `planning.changed` to that workspace and its members' personal hubs (`groupAndPersonalHubs`), and sends one "Hafta N başladı" push per workspace member on actual rollover or Monday start (no per-intermediate-week events and no mid-week bootstrap spam for brand-new workspaces).
 - At Monday 00:00 activation of a planned sprint, carried tasks that became `done` before the start settle back to the closing week (they count there), and open non-recurring tasks added to the closing week after grooming carry over (backlog items stay in backlog).
-- Planlama page shows the scheduled plan: **Şimdi başlat**, **Planı düzenle** (`POST /api/planning/start` opens the wizard at the start step and clears `scheduled_at`), **Planı iptal et** (same as cancel). A banner on other pages shows the start time.
+- Planlama page shows the saved plan: **Planı düzenle** (`POST /api/planning/start` opens the wizard at the save step and clears `scheduled_at`), **Planı iptal et** (same as cancel). A banner on other pages shows the start time.
 
 ## Mid-sprint
 

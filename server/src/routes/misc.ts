@@ -24,7 +24,7 @@ import { isGroupMember, isPersonalGroup, listUserGroups, resolveTargetSync, sync
 import { linkOrCreateMaster, searchMasters, type MasterKind } from "../domain/masters.ts";
 import { generateOccurrences, syncFutureOccurrences } from "../domain/recurrence.ts";
 import { suggestScope } from "../domain/suggestScope.ts";
-import { ensureCurrentWeek } from "../domain/sprint.ts";
+import { ensureCurrentWeek, getPlanningSprint, listOpenSprintIds, listWeeks } from "../domain/sprint.ts";
 import { timeZone, today } from "../domain/time.ts";
 import { mergeViewerGroups, recurringViewerGroups, syncedGroupViewers, taskViewerGroupsBatch, userGroupIds } from "../domain/visibility.ts";
 import { listPresence, touchPresence } from "../realtime/hub.ts";
@@ -99,8 +99,9 @@ export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
   const personal = isPersonalGroup(db, groupId);
   const otherIds = personal ? userOtherGroupIds(db, me.id) : [];
   const activeSprint = getSprintByStatus(db, "active", groupId);
-  const plannedSprint = getSprintByStatus(db, "planned", groupId);
-  const sprintIds = [activeSprint?.id, plannedSprint?.id].filter(Boolean) as number[];
+  const plannedSprint = getPlanningSprint(db, groupId);
+  const sprintIds = listOpenSprintIds(db, groupId);
+  const weeks = listWeeks(db, groupId);
 
   const sync = personal ? null : resolveTargetSync(db, groupId);
   const syncedTaskGroupIds = sync ? [...new Set(sync.tasks.map((p) => p.sourceGroupId))] : [];
@@ -112,9 +113,7 @@ export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
   let tasks;
   if (personal && otherIds.length > 0) {
     // Personal hub includes own tasks PLUS tasks assigned to `me` from all other workspaces.
-    const otherSprints = otherIds
-      .flatMap((sid) => [getSprintByStatus(db, "active", sid)?.id, getSprintByStatus(db, "planned", sid)?.id])
-      .filter(Boolean) as number[];
+    const otherSprints = otherIds.flatMap((sid) => listOpenSprintIds(db, sid));
     const allOpenSprints = [...sprintIds, ...otherSprints];
     const otherPh = otherIds.map(() => "?").join(",");
     tasks = listTasks(
@@ -130,9 +129,7 @@ export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
     );
   } else if (sync && sync.tasks.length > 0) {
     // Active workspace native tasks plus user-scoped synced tasks from configured source workspaces.
-    const srcOpenSprints = syncedTaskGroupIds
-      .flatMap((sid) => [getSprintByStatus(db, "active", sid)?.id, getSprintByStatus(db, "planned", sid)?.id])
-      .filter(Boolean) as number[];
+    const srcOpenSprints = syncedTaskGroupIds.flatMap((sid) => listOpenSprintIds(db, sid));
     const clause = syncedTaskClause(sync.tasks);
     tasks = listTasks(
       db,
@@ -200,6 +197,7 @@ export function bootstrap(db: DB, cfg: Config, c: C): Bootstrap {
     activeSprint,
     plannedSprint,
     activeSprintIds,
+    weeks,
     tasks,
     recurringRules,
     presence: listPresence(groupId),
@@ -334,7 +332,7 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
     const { changed, removed } = syncFutureOccurrences(db, ruleId, from);
     const created: number[] = [];
     const active = getSprintByStatus(db, "active", ruleGid);
-    const planned = getSprintByStatus(db, "planned", ruleGid);
+    const planned = getPlanningSprint(db, ruleGid);
     if (active) created.push(...generateOccurrences(db, active.id, from, ruleId));
     if (planned?.groomedAt) created.push(...generateOccurrences(db, planned.id, from, ruleId));
     for (const id of removed) emit(c, "task.delete", { id }, beforeByTask.get(id));

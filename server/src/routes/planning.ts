@@ -12,6 +12,8 @@ import {
   cancelPlanning,
   ensureCurrentWeek,
   finishPlanning,
+  getPlanningSprint,
+  listWeeks,
   PlanningError,
   schedulePlanning,
   setRecurringSp,
@@ -25,7 +27,7 @@ const STEP_TR: Record<PlanningStep, string> = {
   retro: "Retro",
   grooming: "Grooming",
   estimation: "Estimation",
-  start: "Başlat",
+  start: "Kaydet",
 };
 
 export function planningRoutes(db: DB): Hono<AppEnv> {
@@ -36,7 +38,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     const gid = c.get("groupId");
     emit(c, "sprint.changed", {
       activeSprint: getSprintByStatus(db, "active", gid),
-      plannedSprint: getSprintByStatus(db, "planned", gid),
+      plannedSprint: getPlanningSprint(db, gid),
     }, groupAndPersonalHubs(db, gid));
   };
 
@@ -53,6 +55,10 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     const gid = c.get("groupId");
     ensureCurrentWeek(db, gid);
     return c.json(listSprints(db, gid).map((s) => sprintStats(db, s)));
+  });
+  app.get("/weeks", (c) => {
+    const gid = c.get("groupId");
+    return c.json(listWeeks(db, gid));
   });
   app.get("/metrics", (c) => {
     const gid = c.get("groupId");
@@ -103,9 +109,10 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
   app.post("/planning/start", (c) => {
     const gid = c.get("groupId");
     ensureCurrentWeek(db, gid);
-    const had = getSprintByStatus(db, "planned", gid);
+    const had = getPlanningSprint(db, gid);
     const sprint = wrap(() => startPlanning(db, undefined, gid));
-    if (!had) logActivity(db, c, "planning", "sprint", sprint.id, `Sprint ${sprint.number} planlamasını başlattı`);
+    if (!had || (!had.planningStep && !had.scheduledAt))
+      logActivity(db, c, "planning", "sprint", sprint.id, `Sprint ${sprint.number} planlamasını başlattı`);
     broadcastAll(c);
     emit(c, "planning.changed", { refresh: true }, groupAndPersonalHubs(db, c.get("groupId")));
     return c.json(sprint);
@@ -122,7 +129,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
 
   app.post("/planning/recurring-sp", async (c) => {
     const b = await body(c);
-    const planned = getSprintByStatus(db, "planned", c.get("groupId"));
+    const planned = getPlanningSprint(db, c.get("groupId"));
     if (!planned) throw new HttpError(409, "no planning session");
     const ruleId = v.int(b.ruleId, "ruleId", 1, 1e9, false)!;
     if (!canAccessRecord(db, c.get("user").id, "recurringRule", ruleId)) throw new HttpError(404, "not found");
@@ -156,7 +163,7 @@ export function planningRoutes(db: DB): Hono<AppEnv> {
     const sprint = wrap(() => finishPlanning(db, c.get("groupId")));
     broadcastAll(c);
     emit(c, "planning.changed", { refresh: true }, groupAndPersonalHubs(db, c.get("groupId")));
-    logActivity(db, c, "planning", "sprint", sprint.id, `Sprint ${sprint.number} başladı`);
+    logActivity(db, c, "planning", "sprint", sprint.id, `Sprint ${sprint.number} planlandı, ${sprint.startDate} 00:00'da başlayacak`);
     return c.json(sprint);
   });
 

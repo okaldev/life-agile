@@ -121,7 +121,8 @@ test("MCP protocol handshake, tools/list safe mode, and error handling", async (
 
   const list = await (await mcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, token)).json();
   const names = (list.result.tools as { name: string }[]).map((t) => t.name);
-  assert.equal(names.length, 48);
+  assert.equal(names.length, 49);
+  assert.ok(names.includes("list_weeks"));
   // Safe mode: no delete or sprint lifecycle transition tools.
   assert.ok(!names.some((n) => n.startsWith("delete_") || n.includes("finish_planning") || n.includes("start_planning")));
 
@@ -566,4 +567,18 @@ test("MCP supports multi-workspace groupId, vision board, birthdays, habits CRUD
   const sug = await callTool(token, "suggest_task_metadata", { title: "Q4 sunumu", groupId: personalGroup.id });
   assert.equal(sug.isError, false);
   assert.ok("source" in sug.data);
+
+  // Weeks list and future week attachment via weekStart
+  const { addDays, today, weekStart } = await import("../src/domain/time.ts");
+  const plus2 = addDays(weekStart(today()), 14);
+  const futureTask = await callTool(token, "create_task", {
+    title: "Gelecek hafta işi",
+    weekStart: plus2,
+    groupId: personalGroup.id,
+  });
+  assert.equal(futureTask.isError, false);
+  assert.ok(futureTask.data.sprintId != null);
+  const weeksRes = await callTool(token, "list_weeks", { groupId: personalGroup.id });
+  assert.equal(weeksRes.isError, false);
+  assert.ok(weeksRes.data.some((w: { id: number; startDate: string }) => w.id === futureTask.data.sprintId && w.startDate === plus2));
 });

@@ -182,7 +182,7 @@ test("group data isolation across bootstrap, calendar items, and metrics", async
   const sharedItems = await call("GET", "/api/items?from=2026-05-01&to=2026-05-10", undefined, s1, { "x-group-id": String(sharedId) });
   assert.equal(sharedItems.data.length, 3);
   const sharedMetrics = await call("GET", "/api/metrics", undefined, s1, { "x-group-id": String(sharedId) });
-  assert.equal(sharedMetrics.data.sprints.length, 2); // auto-started current week (closed) + planned/finished next week (active)
+  assert.equal(sharedMetrics.data.sprints.length, 1); // current week stays active; planned next week starts on Monday 00:00
 
   // Alice's Kişisel workspace includes shared items assigned to Alice (tagged with sharedId)
   // and excludes items assigned only to Bob, while keeping private sprints/metrics independent.

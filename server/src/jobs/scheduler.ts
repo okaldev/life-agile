@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { DB } from "../db/db.ts";
 import { focusTick, liveOf } from "../db/focus.ts";
 import { getPrefs, getSprint, getSprintByStatus, listUsers, mapActivity } from "../db/repo.ts";
-import { ensureAllWeeks, finishPlanning } from "../domain/sprint.ts";
+import { activatePlannedSprint, ensureAllWeeks, getPlanningSprint } from "../domain/sprint.ts";
 import {
   eveningText,
   eveningTime,
@@ -120,7 +120,7 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
       "sprint.changed",
       {
         activeSprint: getSprintByStatus(db, "active", groupId),
-        plannedSprint: getSprintByStatus(db, "planned", groupId),
+        plannedSprint: getPlanningSprint(db, groupId, now.date),
       },
       null,
       null,
@@ -150,7 +150,7 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
     )
     .get(now.date) as { id: number } | undefined;
   if (legacyDue) {
-    const started = finishPlanning(db, null, legacyDue.id);
+    const started = activatePlannedSprint(db, null, legacyDue.id);
     console.log(`[jobs] sprint ${started.number} started on schedule`);
     const startedGroupId =
       (db.prepare("SELECT group_id FROM sprints WHERE id = ?").get(started.id) as { group_id: number | null } | undefined)?.group_id ?? null;

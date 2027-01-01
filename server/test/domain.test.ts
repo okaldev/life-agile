@@ -5,12 +5,13 @@ import { openDb, type DB } from "../src/db/db.ts";
 import { getSprint, getSprintByStatus, getTask, listTasks, setAssignees } from "../src/db/repo.ts";
 import { generateOccurrences, occurrenceDates } from "../src/domain/recurrence.ts";
 import {
+  activatePlannedSprint,
   cancelPlanning,
-  finishPlanning,
   setRecurringSp,
   setStep,
   sprintStats,
   startPlanning,
+  trackPlanningSessionMove,
 } from "../src/domain/sprint.ts";
 import { addDays, localNow, nextSprintStart, weekdayIndex, weekStart } from "../src/domain/time.ts";
 
@@ -74,7 +75,7 @@ test("full planning cycle: carry-over, recurring, finish, stats", () => {
   assert.equal(listTasks(db, "t.sprint_id = ?", s1.id).length, 5);
   const shared = addTask(db, "Market", s1.id, [alice, bob], 3);
   const open = addTask(db, "Vergi", s1.id, [bob], 5);
-  finishPlanning(db);
+  activatePlannedSprint(db);
   assert.equal(getSprintByStatus(db, "active")!.id, s1.id);
 
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(shared);
@@ -96,7 +97,7 @@ test("full planning cycle: carry-over, recurring, finish, stats", () => {
   setRecurringSp(db, s2.id, 1, 1);
   assert.ok(listTasks(db, "t.sprint_id = ? AND t.recurring_rule_id = 1", s2.id).every((t) => t.sp === 1));
 
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const closed = sprintStats(db, { ...getSprint(db, s1.id)!, members: [] });
   assert.equal(closed.totalDoneSp, 3 + 2);
   const s1Row = listTasks(db, "t.sprint_id = ?", s1.id);
@@ -113,16 +114,17 @@ test("cancel planning restores tasks", () => {
   const { db, alice } = setup();
   const s1 = startPlanning(db, "2026-11-15");
   const t = addTask(db, "A", s1.id, [alice], 2);
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const backlog = addTask(db, "B", null, [alice]);
   const s2 = startPlanning(db, "2026-11-22");
   setStep(db, "grooming");
   db.prepare("UPDATE tasks SET sprint_id = ? WHERE id = ?").run(s2.id, backlog);
+  trackPlanningSessionMove(db, backlog, null, s2.id);
   cancelPlanning(db);
   assert.equal(getTask(db, t)!.sprintId, s1.id);
   assert.equal(getTask(db, t)!.carriedFromSprintId, null);
   assert.equal(getTask(db, backlog)!.sprintId, null);
-  assert.equal(getSprintByStatus(db, "planned"), null);
+  assert.equal(getSprint(db, s2.id)!.planningStep, null);
 });
 
 test("generateOccurrences is idempotent", () => {
@@ -142,7 +144,7 @@ test("metrics: velocity, hit rate, carry-over, recurring streak", async () => {
   const s1 = startPlanning(db, "2026-11-15");
   const a = addTask(db, "A", s1.id, [alice], 3);
   addTask(db, "B", s1.id, [bob], 2);
-  finishPlanning(db);
+  activatePlannedSprint(db);
   db.prepare("UPDATE sprint_members SET target_sp = 3").run();
   db.prepare("UPDATE tasks SET status = 'done', started_at = '2026-11-16T08:00:00Z', done_at = '2026-11-16T10:00:00Z' WHERE id = ?").run(a);
   db.prepare("UPDATE tasks SET status = 'done' WHERE recurring_rule_id = 1 AND occurrence_date <= '2026-11-18'").run();
@@ -158,7 +160,7 @@ test("metrics: velocity, hit rate, carry-over, recurring streak", async () => {
 
   startPlanning(db, "2026-11-22");
   setStep(db, "grooming");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const m2 = computeMetrics(db, "2026-11-23");
   assert.equal(m2.sprints.length, 2);
   assert.deepEqual(m2.hitRate.find((h) => h.userId === alice), { userId: alice, hit: 1, total: 1 });
@@ -173,7 +175,7 @@ test("metrics: recurring day grid, and weekly-count occurrences without a day", 
   db.prepare("INSERT INTO recurring_rules (title, freq, weekdays_mask, times_per_week) VALUES ('Salon', 'weekly', 0, 2)").run();
   db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (1, ?), (2, ?)").run(alice, alice);
   startPlanning(db, "2026-11-15");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   db.prepare("UPDATE tasks SET status = 'done' WHERE recurring_rule_id = 1 AND occurrence_date IN ('2026-11-16', '2026-11-18')").run();
   db.prepare("UPDATE tasks SET status = 'done' WHERE recurring_rule_id = 2 AND occurrence_date LIKE '%#1'").run();
   const m = computeMetrics(db, "2026-11-19");
@@ -225,7 +227,7 @@ test("early planning: scheduled start keeps the old sprint running, then starts 
   const { tick } = await import("../src/jobs/scheduler.ts");
   const { db, alice } = setup();
   const s1 = startPlanning(db, "2026-11-12"); // Thursday: sprint 1 = 9-15 Nov
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const open = addTask(db, "open", s1.id, [alice], 2);
   const willFinish = addTask(db, "finished before start", s1.id, [alice], 3);
 
@@ -270,7 +272,7 @@ test("N times a week: undated occurrences, rule changes, cancelled and done task
   db.exec("INSERT INTO recurring_rules (title, freq, weekdays_mask, times_per_week) VALUES ('Spor', 'weekly', 0, 2)");
   db.exec("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (1, 1)");
   const s1 = startPlanning(db, "2026-11-12");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const occ = () => db.prepare("SELECT id, date, occurrence_date FROM tasks WHERE recurring_rule_id = 1 ORDER BY occurrence_date").all() as any[];
   assert.deepEqual(occ().map((o) => [o.date, o.occurrence_date]), [
     [null, "2026-11-09#1"],
@@ -298,7 +300,7 @@ test("N times a week: undated occurrences, rule changes, cancelled and done task
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(early);
   assert.equal(settleDoneTask(db, early), true);
   assert.equal(getTask(db, early)!.sprintId, s1.id);
-  finishPlanning(db);
+  activatePlannedSprint(db);
   assert.equal(getTask(db, cancelled)!.missedAt, null);
   assert.equal(sprintStats(db, getSprint(db, s1.id)!).totalPlannedSp, 2 + 0); // cancelled 3 SP not counted; Spor has no SP
 });
@@ -310,7 +312,7 @@ test("metrics per person: a shared task counts for each person, the total once",
   const shared = addTask(db, "Ortak", s1.id, [alice, bob], 2);
   addTask(db, "Alice", s1.id, [alice], 3);
   addTask(db, "Bob", s1.id, [bob], 1);
-  finishPlanning(db);
+  activatePlannedSprint(db);
   db.prepare("UPDATE tasks SET status = 'done', done_at = '2026-11-16T10:00:00Z' WHERE id = ?").run(shared);
   const total = computeMetrics(db, "2026-11-17").sprints[0];
   const a = computeMetrics(db, "2026-11-17", alice);
@@ -333,7 +335,7 @@ test("sprintReport aggregates missed items by kind and category", async () => {
   const s1 = startPlanning(db, "2026-11-15");
   const t1 = addTask(db, "Temizlik", s1.id, [alice], 3);
   db.prepare("UPDATE tasks SET category_id = ? WHERE id = ?").run(catId, t1);
-  finishPlanning(db);
+  activatePlannedSprint(db);
   // Two missed parts on the same task: task SP (3) must count once.
   const b1 = insertItem(db, "part", { date: "2026-11-16", status: "missed" });
   const b2 = insertItem(db, "part", { date: "2026-11-17", status: "missed" });

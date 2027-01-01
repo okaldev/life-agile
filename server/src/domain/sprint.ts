@@ -1,5 +1,5 @@
 // Sprint lifecycle and the planning wizard. See openwiki/sprint-flow.md.
-import type { PlanningStep, SpSplit, Sprint, SprintStats } from "../../../shared/types.ts";
+import type { PlanningStep, SpSplit, Sprint, SprintStats, SprintStatus, WeekSummary } from "../../../shared/types.ts";
 import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
 import { getSprint, getSprintByStatus, listUsers, mapSprint } from "../db/repo.ts";
@@ -22,6 +22,163 @@ export const STEPS: PlanningStep[] = ["retro", "grooming", "estimation", "start"
 const MAX_INTERMEDIATE_WEEKS = 104;
 
 export class PlanningError extends Error {}
+export class PastWeekError extends Error {}
+
+/**
+ * Finds the planning target sprint for `groupId` without letting far-future planned weeks
+ * hijack the active planning session or next-week target.
+ * 1. Prefer a planned sprint with an open wizard (`planning_step IS NOT NULL`) or saved schedule (`scheduled_at IS NOT NULL`).
+ * 2. Otherwise, return the planned sprint whose `start_date` is the week right after the active week.
+ * Keeps strict 3-way workspace scoping from #332: number = exact group_id, null = group_id IS NULL, undefined = unscoped.
+ */
+export function getPlanningSprint(db: DB, groupId?: number | null, todayDate = today()): Sprint | null {
+  const scopeSql =
+    groupId === undefined ? "" : groupId === null ? " AND group_id IS NULL" : " AND group_id = ?";
+  const params = typeof groupId === "number" ? [groupId] : [];
+
+  const sessionRow = db
+    .prepare(
+      `SELECT * FROM sprints
+       WHERE status = 'planned'${scopeSql} AND (planning_step IS NOT NULL OR scheduled_at IS NOT NULL)
+       ORDER BY CASE WHEN planning_step IS NOT NULL THEN 0 ELSE 1 END, id DESC
+       LIMIT 1`,
+    )
+    .get(...params) as Record<string, any> | undefined;
+  if (sessionRow) return mapSprint(db, sessionRow);
+
+  const active = getSprintByStatus(db, "active", groupId);
+  const nextStart = nextSprintStart(active?.endDate ?? null, todayDate);
+  const nextRow = db
+    .prepare(
+      `SELECT * FROM sprints
+       WHERE status = 'planned'${scopeSql} AND start_date = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+    )
+    .get(...params, nextStart) as Record<string, any> | undefined;
+  return nextRow ? mapSprint(db, nextRow) : null;
+}
+
+/** Lists all active and planned sprint IDs belonging to a workspace (for loading future week tasks). */
+export function listOpenSprintIds(db: DB, groupId: number): number[] {
+  return (
+    db
+      .prepare("SELECT id FROM sprints WHERE group_id = ? AND status IN ('active', 'planned') ORDER BY start_date ASC, id ASC")
+      .all(groupId) as { id: number }[]
+  ).map((r) => r.id);
+}
+
+/** Lists the active workspace's current week and all existing future weeks, ordered by startDate. */
+export function listWeeks(db: DB, groupId: number, todayDate = today()): WeekSummary[] {
+  const active = ensureCurrentWeek(db, groupId, todayDate).sprint;
+  const minStart = weekStart(active.startDate);
+  const rows = db
+    .prepare(
+      `SELECT id, number, start_date, end_date, status
+       FROM sprints
+       WHERE group_id = ? AND (id = ? OR start_date >= ?)
+       ORDER BY start_date ASC, id ASC`,
+    )
+    .all(groupId, active.id, minStart) as {
+    id: number;
+    number: number;
+    start_date: string;
+    end_date: string;
+    status: SprintStatus;
+  }[];
+  return rows.map((r) => ({
+    id: r.id,
+    number: r.number,
+    startDate: r.start_date,
+    endDate: r.end_date,
+    status: r.status,
+  }));
+}
+
+/**
+ * Resolves a YYYY-MM-DD date to the workspace's week sprint, creating a future planned week if missing.
+ * - Past week (before current week's Monday): throws PastWeekError (nothing created).
+ * - Current week: returns the active week.
+ * - Future week: reuses any existing row for `(groupId, monday)` or creates a new `'planned'` week.
+ */
+export function ensureWeekForDate(
+  db: DB,
+  groupId: number | null,
+  rawDate: string,
+  todayDate = today(),
+): { sprint: Sprint; created: boolean } {
+  const monday = weekStart(rawDate);
+  return tx(db, () => {
+    const active =
+      groupId != null ? ensureCurrentWeek(db, groupId, todayDate).sprint : getSprintByStatus(db, "active", groupId);
+    const currentMonday = active ? weekStart(active.startDate) : weekStart(todayDate);
+    if (monday < currentMonday) throw new PastWeekError("cannot attach task to a past week");
+    if (monday === currentMonday && active) return { sprint: active, created: false };
+
+    const existing =
+      groupId != null
+        ? findGroupSprintByStartDate(db, groupId, monday)
+        : (() => {
+            const row = db
+              .prepare(
+                `SELECT * FROM sprints WHERE group_id IS NULL AND start_date = ?
+                 ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'planned' THEN 1 ELSE 2 END, end_date DESC, id DESC
+                 LIMIT 1`,
+              )
+              .get(monday) as Record<string, any> | undefined;
+            return row ? mapSprint(db, row) : null;
+          })();
+    if (existing) return { sprint: existing, created: false };
+
+    const max =
+      groupId != null
+        ? (db.prepare("SELECT coalesce(max(number), 0) AS n FROM sprints WHERE group_id = ?").get(groupId) as { n: number })
+        : (db.prepare("SELECT coalesce(max(number), 0) AS n FROM sprints WHERE group_id IS NULL").get() as { n: number });
+    const res = db
+      .prepare(
+        `INSERT INTO sprints (number, start_date, end_date, status, planning_step, group_id)
+         VALUES (?, ?, ?, 'planned', NULL, ?)`,
+      )
+      .run(max.n + 1, monday, addDays(monday, 6), groupId);
+    const id = Number(res.lastInsertRowid);
+    for (const u of listUsers(db, groupId ?? undefined)) {
+      const prev = active?.members.find((m) => m.userId === u.id)?.targetSp ?? 0;
+      db.prepare("INSERT OR IGNORE INTO sprint_members (sprint_id, user_id, target_sp) VALUES (?, ?, ?)").run(id, u.id, prev);
+    }
+    return { sprint: getSprint(db, id)!, created: true };
+  });
+}
+
+/** Clears tracked moves for a planning session. */
+export function clearPlanningSessionMoves(db: DB, sprintId: number): void {
+  db.prepare("DELETE FROM planning_session_moves WHERE sprint_id = ?").run(sprintId);
+}
+
+/**
+ * Tracks a task's sprint change relative to any open planning session (`planning_step IS NOT NULL`).
+ * Moving a task into an open session records its previous sprint; moving it elsewhere removes the entry.
+ */
+export function trackPlanningSessionMove(
+  db: DB,
+  taskId: number,
+  prevSprintId: number | null,
+  nextSprintId: number | null,
+): void {
+  if (prevSprintId === nextSprintId) return;
+  if (prevSprintId != null) {
+    db.prepare("DELETE FROM planning_session_moves WHERE sprint_id = ? AND task_id = ?").run(prevSprintId, taskId);
+  }
+  if (nextSprintId != null) {
+    const open = db
+      .prepare("SELECT 1 FROM sprints WHERE id = ? AND status = 'planned' AND planning_step IS NOT NULL")
+      .get(nextSprintId);
+    if (open) {
+      db.prepare(
+        "INSERT OR REPLACE INTO planning_session_moves (sprint_id, task_id, from_sprint_id) VALUES (?, ?, ?)",
+      ).run(nextSprintId, taskId, prevSprintId);
+    }
+  }
+}
 
 function sprintGroupId(db: DB, sprintId: number): number | undefined {
   const r = db.prepare("SELECT group_id FROM sprints WHERE id = ?").get(sprintId) as { group_id: number | null } | undefined;
@@ -138,6 +295,7 @@ function activatePlannedOnRollover(
     db.prepare("INSERT OR IGNORE INTO sprint_members (sprint_id, user_id, target_sp) VALUES (?, ?, ?)").run(planned.id, u.id, prev);
   }
   db.prepare("UPDATE sprints SET status = 'active', planning_step = NULL, scheduled_at = NULL WHERE id = ?").run(planned.id);
+  clearPlanningSessionMoves(db, planned.id);
   return getSprint(db, planned.id)!;
 }
 
@@ -545,13 +703,31 @@ export function ensureAllWeeks(db: DB, todayDate = today()): EnsureGroupWeekResu
 /** Starts a planning session, or returns the open one. A scheduled plan opens again for editing (start step). */
 export function startPlanning(db: DB, todayDate = today(), groupId?: number | null): Sprint {
   if (groupId != null) ensureCurrentWeek(db, groupId, todayDate);
-  const open = getSprintByStatus(db, "planned", groupId);
-  if (open && !open.planningStep) {
+  const open = getPlanningSprint(db, groupId, todayDate);
+  const active = getSprintByStatus(db, "active", groupId);
+  if (open && open.planningStep) return open;
+  if (open && open.scheduledAt) {
     db.prepare("UPDATE sprints SET planning_step = 'start', scheduled_at = NULL WHERE id = ?").run(open.id);
     return getSprint(db, open.id)!;
   }
-  if (open) return open;
-  const active = getSprintByStatus(db, "active", groupId);
+  if (open) {
+    return tx(db, () => {
+      db.prepare("UPDATE sprints SET planning_step = ?, scheduled_at = NULL WHERE id = ?").run(
+        active ? "retro" : "grooming",
+        open.id,
+      );
+      for (const u of listUsers(db, groupId ?? undefined)) {
+        const prev = active?.members.find((m) => m.userId === u.id)?.targetSp ?? 0;
+        db.prepare("INSERT OR IGNORE INTO sprint_members (sprint_id, user_id, target_sp) VALUES (?, ?, ?)").run(
+          open.id,
+          u.id,
+          prev,
+        );
+      }
+      if (!active) enterGrooming(db, open.id, groupId ?? null);
+      return getSprint(db, open.id)!;
+    });
+  }
   return tx(db, () => {
     const start = nextSprintStart(active?.endDate ?? null, todayDate);
     const max =
@@ -590,6 +766,26 @@ export function enterGrooming(db: DB, plannedId: number, _groupId?: number | nul
     if (active) {
       const from = matchesSprintGroup("tasks.group_id", "tasks.sprint_id");
       const to = matchesSprintGroup("tasks.group_id", "?");
+      const carryIds = [
+        ...(db
+          .prepare(
+            `SELECT id FROM tasks
+             WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL
+               AND ${from} AND ${to}`,
+          )
+          .all(active.id, plannedId) as { id: number }[]),
+        ...(db
+          .prepare(
+            `SELECT id FROM tasks
+             WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NOT NULL AND occurrence_date >= ?
+               AND ${from} AND ${to}`,
+          )
+          .all(active.id, planned.startDate, plannedId) as { id: number }[]),
+      ];
+      const recMove = db.prepare(
+        "INSERT OR IGNORE INTO planning_session_moves (sprint_id, task_id, from_sprint_id) VALUES (?, ?, ?)",
+      );
+      for (const r of carryIds) recMove.run(plannedId, r.id, active.id);
       db.prepare(
         `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = ?, unplanned_at = NULL, updated_at = ?
          WHERE sprint_id = ? AND status != 'done' AND cancelled_at IS NULL AND recurring_rule_id IS NULL
@@ -609,8 +805,8 @@ export function enterGrooming(db: DB, plannedId: number, _groupId?: number | nul
 }
 
 export function setStep(db: DB, step: PlanningStep, groupId?: number | null): Sprint {
-  const planned = getSprintByStatus(db, "planned", groupId);
-  if (!planned) throw new PlanningError("no planning session");
+  const planned = getPlanningSprint(db, groupId);
+  if (!planned || (!planned.planningStep && !planned.scheduledAt)) throw new PlanningError("no planning session");
   if (!STEPS.includes(step)) throw new PlanningError("bad step");
   tx(db, () => {
     if (step !== "retro") enterGrooming(db, planned.id, groupId);
@@ -619,43 +815,50 @@ export function setStep(db: DB, step: PlanningStep, groupId?: number | null): Sp
   return getSprint(db, planned.id)!;
 }
 
-/** Cancels planning and puts tasks back where they came from. */
+/**
+ * Cancels an open or saved planning session without deleting the week record.
+ * Reverts only tasks moved during the planning session (and tasks carried from the active week),
+ * leaving outside week attachments and generated recurring occurrences intact.
+ */
 export function cancelPlanning(db: DB, groupId?: number | null): void {
-  const planned = getSprintByStatus(db, "planned", groupId);
-  if (!planned) return;
+  const planned = getPlanningSprint(db, groupId);
+  if (!planned || (!planned.planningStep && !planned.scheduledAt)) return;
   const plannedGroup = sprintGroupIdOrNull(db, planned.id);
   const active = getSprintByStatus(db, "active", plannedGroup);
   tx(db, () => {
+    const now = nowIso();
     const own = matchesSprintGroup("tasks.group_id", "tasks.sprint_id");
+    const moves = db
+      .prepare("SELECT task_id, from_sprint_id FROM planning_session_moves WHERE sprint_id = ?")
+      .all(planned.id) as { task_id: number; from_sprint_id: number | null }[];
+    for (const m of moves) {
+      if (m.from_sprint_id != null) {
+        const exists = db.prepare("SELECT 1 FROM sprints WHERE id = ?").get(m.from_sprint_id);
+        if (exists) {
+          db.prepare(
+            `UPDATE tasks SET sprint_id = ?,
+               carried_from_sprint_id = CASE WHEN carried_from_sprint_id = ? THEN NULL ELSE carried_from_sprint_id END,
+               updated_at = ?
+             WHERE id = ? AND sprint_id = ? AND ${own}`,
+          ).run(m.from_sprint_id, m.from_sprint_id, now, m.task_id, planned.id);
+          continue;
+        }
+      }
+      db.prepare(
+        `UPDATE tasks SET sprint_id = NULL, carried_from_sprint_id = NULL,
+           backlog_rank = (SELECT coalesce(max(backlog_rank), 0) + 1 FROM tasks WHERE sprint_id IS NULL),
+           updated_at = ?
+         WHERE id = ? AND sprint_id = ? AND ${own}`,
+      ).run(now, m.task_id, planned.id);
+    }
     if (active) {
       db.prepare(
         `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = NULL, updated_at = ?
          WHERE sprint_id = ? AND carried_from_sprint_id = ? AND ${own}`,
-      ).run(active.id, nowIso(), planned.id, active.id);
+      ).run(active.id, now, planned.id, active.id);
     }
-    db.prepare(
-      `DELETE FROM tasks WHERE sprint_id = ? AND recurring_rule_id IS NOT NULL AND status = 'todo' AND ${own}`,
-    ).run(planned.id);
-    db.prepare(
-      `UPDATE tasks SET sprint_id = NULL,
-         backlog_rank = (SELECT coalesce(max(backlog_rank), 0) + 1 FROM tasks WHERE sprint_id IS NULL), updated_at = ?
-       WHERE sprint_id = ? AND ${own}`,
-    ).run(nowIso(), planned.id);
-    // The planned sprint is deleted below. Foreign tasks cannot keep a reference to it (strict FK),
-    // so detach only those references: restore their own source sprint or put them in their backlog.
-    db.prepare(
-      `UPDATE tasks SET sprint_id = CASE
-         WHEN carried_from_sprint_id IS NOT NULL AND carried_from_sprint_id != ?
-           AND EXISTS (SELECT 1 FROM sprints src WHERE src.id = tasks.carried_from_sprint_id
-                       AND (src.group_id IS NULL OR src.group_id = tasks.group_id))
-           THEN carried_from_sprint_id
-         ELSE NULL
-       END
-       WHERE sprint_id = ?`,
-    ).run(planned.id, planned.id);
-    db.prepare("UPDATE tasks SET carried_from_sprint_id = NULL WHERE carried_from_sprint_id = ?").run(planned.id);
-    db.prepare("DELETE FROM retro_items WHERE sprint_id = ?").run(planned.id);
-    db.prepare("DELETE FROM sprints WHERE id = ?").run(planned.id);
+    clearPlanningSessionMoves(db, planned.id);
+    db.prepare("UPDATE sprints SET planning_step = NULL, scheduled_at = NULL, groomed_at = NULL WHERE id = ?").run(planned.id);
   });
 }
 
@@ -756,19 +959,22 @@ function itemSpTotals(
  * (scheduler, openwiki/sprint-flow.md). Until then the active sprint keeps running.
  */
 export function schedulePlanning(db: DB, todayDate = today(), groupId?: number | null): Sprint {
-  const planned = getSprintByStatus(db, "planned", groupId);
-  if (!planned) throw new PlanningError("no planning session");
+  const planned = getPlanningSprint(db, groupId, todayDate);
+  if (!planned || (!planned.planningStep && !planned.scheduledAt)) throw new PlanningError("no planning session");
   if (planned.startDate <= todayDate) throw new PlanningError("the sprint week has started: start it now");
   tx(db, () => {
     enterGrooming(db, planned.id, groupId);
-    db.prepare("UPDATE sprints SET planning_step = NULL, scheduled_at = ? WHERE id = ?").run(nowIso(), planned.id);
+    db.prepare("UPDATE sprints SET planning_step = NULL, scheduled_at = coalesce(scheduled_at, ?) WHERE id = ?").run(
+      nowIso(),
+      planned.id,
+    );
   });
   return getSprint(db, planned.id)!;
 }
 
 /** The scheduled sprint whose start date has come, or null. */
 export function dueScheduledSprint(db: DB, todayDate = today(), groupId?: number | null): Sprint | null {
-  const planned = getSprintByStatus(db, "planned", groupId);
+  const planned = getPlanningSprint(db, groupId, todayDate);
   return planned && planned.scheduledAt && !planned.planningStep && planned.startDate <= todayDate ? planned : null;
 }
 
@@ -792,33 +998,80 @@ export function settleDoneTask(db: DB, taskId: number): boolean {
   if (task.group_id !== null && task.group_id !== planned.group_id) return false;
   const active = getSprintByStatus(db, "active", planned.group_id);
   if (!active) return false;
-  return (
+  const moved =
     db
       .prepare(
         `UPDATE tasks SET sprint_id = ?, carried_from_sprint_id = NULL, unplanned_at = NULL
          WHERE id = ? AND sprint_id = ? AND status = 'done' AND recurring_rule_id IS NULL`,
       )
-      .run(active.id, taskId, planned.id).changes > 0
-  );
+      .run(active.id, taskId, planned.id).changes > 0;
+  if (moved) {
+    db.prepare("DELETE FROM planning_session_moves WHERE sprint_id = ? AND task_id = ?").run(planned.id, taskId);
+  }
+  return moved;
 }
 
 /**
- * Closes the active sprint and activates the planned one.
- * Passing null scopes the transition strictly to legacy sprints without a workspace.
+ * Saves the planning session without closing the current active week or activating the planned week.
+ * The saved plan starts automatically on its Monday 00:00 via ensureCurrentWeek/scheduler.
+ * Idempotent when called again on an already saved plan.
  */
-export function finishPlanning(db: DB, groupId?: number | null, exactSprintId?: number): Sprint {
-  return tx(db, () => finishPlanningTx(db, groupId, exactSprintId));
+export function finishPlanning(
+  db: DB,
+  groupId?: number | null,
+  exactSprintId?: number,
+  todayDate = today(),
+): Sprint {
+  return tx(db, () => {
+    let planned: Sprint | null;
+    if (exactSprintId != null) {
+      const scopeSql =
+        groupId === undefined ? "" : groupId === null ? " AND group_id IS NULL" : " AND group_id = ?";
+      const params = typeof groupId === "number" ? [exactSprintId, groupId] : [exactSprintId];
+      const row = db
+        .prepare(`SELECT * FROM sprints WHERE id = ? AND status = 'planned'${scopeSql}`)
+        .get(...params) as Record<string, any> | undefined;
+      planned = row ? mapSprint(db, row) : null;
+    } else {
+      planned = getPlanningSprint(db, groupId, todayDate);
+    }
+    if (!planned || (!planned.planningStep && !planned.scheduledAt)) {
+      throw new PlanningError("no planning session");
+    }
+    enterGrooming(db, planned.id, groupId);
+    db.prepare("UPDATE sprints SET planning_step = NULL, scheduled_at = coalesce(scheduled_at, ?) WHERE id = ?").run(
+      nowIso(),
+      planned.id,
+    );
+    return getSprint(db, planned.id)!;
+  });
 }
 
-function finishPlanningTx(db: DB, groupId?: number | null, exactSprintId?: number): Sprint {
+/**
+ * Internal activation of a planned sprint (closes the active sprint and activates the planned one).
+ * Used by the scheduler for legacy NULL-group due scheduled sprints.
+ * Passing null scopes the transition strictly to legacy sprints without a workspace.
+ */
+export function activatePlannedSprint(db: DB, groupId?: number | null, exactSprintId?: number): Sprint {
+  return tx(db, () => activatePlannedSprintTx(db, groupId, exactSprintId));
+}
+
+function activatePlannedSprintTx(db: DB, groupId?: number | null, exactSprintId?: number): Sprint {
   let planned: Sprint | null;
   if (groupId === null && exactSprintId != null) {
     const row = db
       .prepare("SELECT * FROM sprints WHERE id = ? AND status = 'planned' AND group_id IS NULL")
       .get(exactSprintId) as Record<string, any> | undefined;
     planned = row ? mapSprint(db, row) : null;
+  } else if (exactSprintId != null) {
+    const scopeSql = groupId === undefined ? "" : " AND group_id = ?";
+    const params = typeof groupId === "number" ? [exactSprintId, groupId] : [exactSprintId];
+    const row = db
+      .prepare(`SELECT * FROM sprints WHERE id = ? AND status = 'planned'${scopeSql}`)
+      .get(...params) as Record<string, any> | undefined;
+    planned = row ? mapSprint(db, row) : null;
   } else {
-    planned = getSprintByStatus(db, "planned", groupId);
+    planned = getPlanningSprint(db, groupId) ?? getSprintByStatus(db, "planned", groupId);
   }
   if (!planned) throw new PlanningError("no planning session");
   const target = planned;
@@ -880,6 +1133,7 @@ function finishPlanningTx(db: DB, groupId?: number | null, exactSprintId?: numbe
       db.prepare("UPDATE sprints SET status = 'closed', closed_at = ? WHERE id = ?").run(nowIso(), active.id);
     }
     db.prepare("UPDATE sprints SET status = 'active', planning_step = NULL, scheduled_at = NULL WHERE id = ?").run(target.id);
+    clearPlanningSessionMoves(db, target.id);
   });
   return getSprint(db, target.id)!;
 }

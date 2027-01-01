@@ -5,7 +5,7 @@ import { createSession, seedUsers } from "../src/auth/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db/db.ts";
 import { busyHours, materializeEvents } from "../src/domain/events.ts";
-import { finishPlanning, startPlanning } from "../src/domain/sprint.ts";
+import { activatePlannedSprint, startPlanning } from "../src/domain/sprint.ts";
 import { today } from "../src/domain/time.ts";
 
 function setup() {
@@ -83,7 +83,7 @@ test("event series delete removes only future planned occurrences", async () => 
 test("convert a task to recurring links it as an occurrence without duplicates", async () => {
   const { db, call } = setup();
   const s = startPlanning(db, today());
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const t = await call("POST", "/api/tasks", {
     title: "Ders çalış",
     sp: 2,
@@ -110,7 +110,7 @@ test("convert a task to recurring links it as an occurrence without duplicates",
 test("task to recurring: monthly and timesPerWeek", async () => {
   const { db, call } = setup();
   const s = startPlanning(db, today());
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const day = Number(s.endDate.slice(8, 10));
   const t1 = await call("POST", "/api/tasks", {
     title: "Kira öde",
@@ -184,7 +184,7 @@ test("tasks added to the running sprint are unplanned; planning tasks are not", 
   const s1 = startPlanning(db, "2026-11-11");
   const planned = await call("POST", "/api/tasks", { title: "Plan", sp: 2, sprintId: s1.id, assigneeIds: [1] });
   assert.equal(planned.data.unplannedAt, null);
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const cr = await call("POST", "/api/tasks", { title: "Acil", sp: 0.5, sprintId: s1.id, assigneeIds: [1] });
   assert.ok(cr.data.unplannedAt);
   const fromBacklog = await call("POST", "/api/tasks", { title: "B", sp: 1, assigneeIds: [1] });
@@ -252,7 +252,7 @@ test("SP for events and habit logs: each attendee and the log's person; split by
   const { db, call } = setup();
   useSharedWorkspace(db);
   const s1 = startPlanning(db, "2026-11-11");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const day = s1.startDate;
   await call("POST", "/api/tasks", { title: "İş", sp: 3, sprintId: s1.id, assigneeIds: [1] });
   // Event with SP 2 for both people, done; event without SP for Alice (busy hours only).
@@ -314,7 +314,7 @@ test("sprint report: open tasks, missed and unmarked items, habits, person filte
   const { db, call } = setup();
   useSharedWorkspace(db);
   const s1 = startPlanning(db, "2026-11-11");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const day = s1.startDate;
   const done = await call("POST", "/api/tasks", { title: "Bitti", sp: 2, sprintId: s1.id, assigneeIds: [1] });
   await call("PATCH", `/api/tasks/${done.data.id}`, { status: "done" });
@@ -352,7 +352,7 @@ test("sprint report: open tasks, missed and unmarked items, habits, person filte
 test("ordinary events (Günlük iş): always zero SP, excluded from busy hours and sprint report; presets CRUD", async () => {
   const { db, call } = setup();
   const s1 = startPlanning(db, "2026-11-11");
-  finishPlanning(db);
+  activatePlannedSprint(db);
   const day = s1.startDate;
 
   // Starter presets are seeded by migration v27.

@@ -26,6 +26,7 @@ import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedHabitLogClause, syncedTaskClause, userOtherGroupIds, visibleGroupIdsFor } from "../domain/groups.ts";
 import { linkOrCreateMaster } from "../domain/masters.ts";
 import { generateOccurrences, ruleHitsDate } from "../domain/recurrence.ts";
+import { getPlanningSprint } from "../domain/sprint.ts";
 import { addDays, today } from "../domain/time.ts";
 import { eventViewerGroups, eventViewerGroupsBatch, mergeViewerGroups, recurringViewerGroups, syncedGroupViewers, taskViewerGroups, taskViewerGroupsBatch } from "../domain/visibility.ts";
 import { body, emit, HttpError, idParam, logActivity, shortTitle, spanEnd, v, type C } from "./common.ts";
@@ -443,7 +444,7 @@ export function calendarRoutes(db: DB): Hono<AppEnv> {
         db.prepare("UPDATE tasks SET recurring_rule_id = ?, occurrence_date = ? WHERE id = ?").run(ruleId, task.date, taskId);
       const from = today();
       const activeSprint = getSprintByStatus(db, "active", gid);
-      const planned = getSprintByStatus(db, "planned", gid);
+      const planned = getPlanningSprint(db, gid);
       if (activeSprint) generateOccurrences(db, activeSprint.id, from, ruleId);
       if (planned?.groomedAt) generateOccurrences(db, planned.id, from, ruleId);
       return { ruleId, linked };

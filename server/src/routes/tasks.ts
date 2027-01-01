@@ -4,13 +4,20 @@ import type { Task } from "../../../shared/types.ts";
 import type { AppEnv } from "../auth/auth.ts";
 import type { DB } from "../db/db.ts";
 import { nowIso, tx } from "../db/db.ts";
-import { getTask, getTaskDetail, listComments, listTasks, mapChecklist, mapComment, setAssignees } from "../db/repo.ts";
+import { getSprintByStatus, getTask, getTaskDetail, listComments, listTasks, mapChecklist, mapComment, setAssignees } from "../db/repo.ts";
 import { addBlock, deleteBlock, followTaskStatus, getBlock, setBlockStatus, updateBlockTime } from "../domain/blocks.ts";
 import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
 import { diffTask, listHistory, recordHistory } from "../domain/history.ts";
-import { settleDoneTask } from "../domain/sprint.ts";
-import { taskViewerGroups, taskViewerGroupsBatch } from "../domain/visibility.ts";
+import {
+  ensureWeekForDate,
+  getPlanningSprint,
+  PastWeekError,
+  settleDoneTask,
+  trackPlanningSessionMove,
+} from "../domain/sprint.ts";
+import { today, weekStart } from "../domain/time.ts";
+import { groupAndPersonalHubs, taskViewerGroups, taskViewerGroupsBatch } from "../domain/visibility.ts";
 import { hooks } from "../hooks.ts";
 import { body, type C, emit, HttpError, idParam, logActivity, shortTitle, spanEnd, v } from "./common.ts";
 
@@ -25,7 +32,13 @@ function validUsers(db: DB, ids: number[], groupId: number | null): number[] {
 }
 
 /** Validates referenced epicId, categoryId, and sprintId are accessible to the caller and belong to `groupId`. */
-function checkTaskRefs(db: DB, userId: number, groupId: number | null, cols: Record<string, unknown>): void {
+function checkTaskRefs(
+  db: DB,
+  userId: number,
+  groupId: number | null,
+  cols: Record<string, unknown>,
+  prevSprintId?: number | null,
+): void {
   if (
     cols.epic_id != null &&
     (!canAccessRecord(db, userId, "epic", cols.epic_id as number) || !sameGroup(db, "epics", cols.epic_id as number, groupId))
@@ -43,6 +56,21 @@ function checkTaskRefs(db: DB, userId: number, groupId: number | null, cols: Rec
       !sameGroup(db, "sprints", cols.sprint_id as number, groupId))
   )
     throw new HttpError(400, "sprintId invalid");
+  if (cols.sprint_id != null && cols.sprint_id !== prevSprintId) {
+    const sp = db
+      .prepare("SELECT id, start_date, status, group_id FROM sprints WHERE id = ?")
+      .get(cols.sprint_id as number) as
+      | { id: number; start_date: string; status: string; group_id: number | null }
+      | undefined;
+    if (sp) {
+      if (sp.status === "closed") throw new HttpError(400, "cannot attach task to a past week");
+      const active = getSprintByStatus(db, "active", sp.group_id);
+      const curMonday = active ? weekStart(active.startDate) : weekStart(today());
+      if (weekStart(sp.start_date) < curMonday && !(sp.group_id === null && !active && sp.status === "planned")) {
+        throw new HttpError(400, "cannot attach task to a past week");
+      }
+    }
+  }
 }
 
 function activeSprintId(db: DB, groupId?: number | null): number | null {
@@ -249,21 +277,36 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
         }
       }
     }
+    const hasWeekStart = "weekStart" in b;
+    const reqWeekStart = hasWeekStart ? v.date(b.weekStart, "weekStart") : undefined;
+    if (hasWeekStart && reqWeekStart === null && !("sprint_id" in cols)) cols.sprint_id = null;
     checkTaskRefs(db, user.id, gid, cols);
     const schedule = takeSchedule(cols);
     normalize(null, cols);
-    if (!cols.sprint_id && !("backlog_rank" in cols)) cols.backlog_rank = nextBacklogRank(db);
     if (!("priority" in cols)) cols.priority = DEFAULT_PRIORITY;
-    if (!("unplanned_at" in cols) && cols.sprint_id && cols.sprint_id === activeSprintId(db, gid)) cols.unplanned_at = nowIso();
     const now = nowIso();
     Object.assign(cols, { group_id: gid, created_by: user.id, created_at: now, updated_at: now });
-    const keys = Object.keys(cols);
+    let createdWeek = false;
     const id = tx(db, () => {
+      if (reqWeekStart) {
+        try {
+          const resolved = ensureWeekForDate(db, gid, reqWeekStart);
+          cols.sprint_id = resolved.sprint.id;
+          createdWeek = resolved.created;
+        } catch (e) {
+          if (e instanceof PastWeekError) throw new HttpError(400, e.message);
+          throw e;
+        }
+      }
+      if (!cols.sprint_id && !("backlog_rank" in cols)) cols.backlog_rank = nextBacklogRank(db);
+      if (!("unplanned_at" in cols) && cols.sprint_id && cols.sprint_id === activeSprintId(db, gid)) cols.unplanned_at = nowIso();
+      const keys = Object.keys(cols);
       const res = db
         .prepare(`INSERT INTO tasks (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`)
         .run(...(Object.values(cols) as any[]));
       const id = Number(res.lastInsertRowid);
       setAssignees(db, id, assignees);
+      trackPlanningSessionMove(db, id, null, (cols.sprint_id as number | null) ?? null);
       if (schedule?.date) {
         applySchedule(db, getTask(db, id)!, schedule);
         // New task over several days: its one part spans them (no times).
@@ -278,6 +321,14 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     const task = getTask(db, id)!;
     const viewers = taskViewerGroups(db, task);
     recordHistory(db, id, user.id, [{ field: "created", oldValue: null, newValue: null }]);
+    if (createdWeek) {
+      emit(
+        c,
+        "sprint.changed",
+        { activeSprint: getSprintByStatus(db, "active", gid), plannedSprint: getPlanningSprint(db, gid) },
+        groupAndPersonalHubs(db, gid),
+      );
+    }
     emit(c, "task.upsert", task, viewers);
     logActivity(db, c, "create", "task", id, `"${shortTitle(task)}" görevini oluşturdu`, task.groupId, viewers);
     hooks.onAssigned(task, user.id, task.assigneeIds);
@@ -314,24 +365,41 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
         if (!("epic_id" in cols) && prev.epicId != null && !sameGroup(db, "epics", prev.epicId, nextGid)) cols.epic_id = null;
       }
     }
-    checkTaskRefs(db, userId, targetGid, cols);
+    const hasWeekStart = "weekStart" in b;
+    const reqWeekStart = hasWeekStart ? v.date(b.weekStart, "weekStart") : undefined;
+    if (hasWeekStart && reqWeekStart === null && !("sprint_id" in cols)) cols.sprint_id = null;
+    checkTaskRefs(db, userId, targetGid, cols, prev.sprintId);
     const schedule = takeSchedule(cols);
     if (schedule && prev.blocks.length > 1) throw new HttpError(409, "task has several calendar parts");
     normalize(prev, cols);
-    if ("sprint_id" in cols && cols.sprint_id === null && prev.sprintId !== null && !("backlog_rank" in cols))
-      cols.backlog_rank = nextBacklogRank(db);
-    // Moving into the running sprint is unplanned work; leaving it clears the mark.
-    if ("sprint_id" in cols && cols.sprint_id !== prev.sprintId && !("unplanned_at" in cols))
-      cols.unplanned_at = cols.sprint_id && cols.sprint_id === activeSprintId(db, targetGid) ? nowIso() : null;
     const assignees = "assigneeIds" in b ? validUsers(db, v.ids(b.assigneeIds, "assigneeIds"), targetGid) : null;
     const viewersBefore = taskViewerGroups(db, prev);
     cols.updated_at = nowIso();
+    let createdWeek = false;
     tx(db, () => {
+      if (reqWeekStart) {
+        try {
+          const resolved = ensureWeekForDate(db, targetGid, reqWeekStart);
+          cols.sprint_id = resolved.sprint.id;
+          createdWeek = resolved.created;
+        } catch (e) {
+          if (e instanceof PastWeekError) throw new HttpError(400, e.message);
+          throw e;
+        }
+      }
+      if ("sprint_id" in cols && cols.sprint_id === null && prev.sprintId !== null && !("backlog_rank" in cols))
+        cols.backlog_rank = nextBacklogRank(db);
+      // Moving into the running sprint is unplanned work; leaving it clears the mark.
+      if ("sprint_id" in cols && cols.sprint_id !== prev.sprintId && !("unplanned_at" in cols))
+        cols.unplanned_at = cols.sprint_id && cols.sprint_id === activeSprintId(db, targetGid) ? nowIso() : null;
       const keys = Object.keys(cols);
       db.prepare(`UPDATE tasks SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).run(
         ...(Object.values(cols) as any[]),
         id,
       );
+      if ("sprint_id" in cols) {
+        trackPlanningSessionMove(db, id, prev.sprintId, (cols.sprint_id as number | null) ?? null);
+      }
       if (assignees) setAssignees(db, id, assignees);
       if (schedule) applySchedule(db, getTask(db, id)!, schedule);
       if ("status" in cols && cols.status !== prev.status) followTaskStatus(db, id, cols.status as string);
@@ -344,6 +412,14 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
     const afterList = viewersAfter ?? [c.get("groupId")];
     const afterSet = new Set(afterList);
     const lost = beforeList.filter((g) => !afterSet.has(g));
+    if (createdWeek && targetGid != null) {
+      emit(
+        c,
+        "sprint.changed",
+        { activeSprint: getSprintByStatus(db, "active", targetGid), plannedSprint: getPlanningSprint(db, targetGid) },
+        groupAndPersonalHubs(db, targetGid),
+      );
+    }
     if (lost.length > 0) emit(c, "task.delete", { id }, lost);
     emit(c, "task.upsert", task, viewersAfter);
     if (!!prev.cancelledAt !== !!task.cancelledAt)

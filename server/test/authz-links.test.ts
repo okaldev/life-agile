@@ -4,6 +4,7 @@ import { createApp } from "../src/app.ts";
 import { createSession, seedUsers } from "../src/auth/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db/db.ts";
+import { ensureCurrentWeek } from "../src/domain/sprint.ts";
 
 // Alice is in shared workspaces A and B. Bob is only in A. Carol is only in B.
 function setup() {
@@ -67,10 +68,7 @@ async function join(ctx: Ctx, groupId: number, session: string) {
 }
 
 async function activeSprint(ctx: Ctx, groupId: number): Promise<number> {
-  assert.equal((await ctx.call("POST", "/api/planning/start", {}, ctx.s1, groupId)).status, 200);
-  const fin = await ctx.call("POST", "/api/planning/finish", {}, ctx.s1, groupId);
-  assert.equal(fin.status, 200);
-  return fin.data.id;
+  return ensureCurrentWeek(ctx.db, groupId).sprint.id;
 }
 
 async function scenario() {
@@ -355,8 +353,7 @@ test("moving a task with explicit epicId, categoryId or sprintId validates them 
   const catC = (await s.call("POST", "/api/categories", { name: "CarolCat", color: "#123456" }, s.s3, carolPersonal)).data.find(
     (c: any) => c.name === "CarolCat",
   ).id as number;
-  assert.equal((await s.call("POST", "/api/planning/start", {}, s.s3, carolPersonal)).status, 200);
-  const sprintC = (await s.call("POST", "/api/planning/finish", {}, s.s3, carolPersonal)).data.id as number;
+  const sprintC = ensureCurrentWeek(s.db, carolPersonal).sprint.id;
 
   await expectMove400({ epicId: epicC }, "epicId invalid");
   await expectMove400({ categoryId: catC }, "categoryId invalid");
@@ -507,39 +504,44 @@ test("legacy cross-group tasks survive B's planning start, cancel and finish, an
   assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", legacyNull.id).sprint_id, planned1);
 
   assert.equal((await call("POST", "/api/planning/cancel", {}, s1, B)).status, 200);
-  assert.equal(row(db, "SELECT 1 FROM sprints WHERE id = ?", planned1), undefined);
+  assert.deepEqual(
+    { ...row(db, "SELECT status, planning_step, scheduled_at FROM sprints WHERE id = ?", planned1) },
+    { status: "planned", planning_step: null, scheduled_at: null },
+  );
   assert.deepEqual(
     { ...row(db, "SELECT title, group_id, recurring_rule_id, sprint_id, missed_at FROM tasks WHERE id = ?", recA.id) },
     { title: "A recurring legacy", group_id: A, recurring_rule_id: ruleA, sprint_id: sprintB, missed_at: null },
   );
   assert.equal(row(db, "SELECT sprint_id, missed_at FROM tasks WHERE id = ?", taskA.id).sprint_id, sprintB);
-  assert.equal(row(db, "SELECT carried_from_sprint_id FROM tasks WHERE id = ?", taskA.id).carried_from_sprint_id, null);
   assert.equal(row(db, "SELECT status FROM calendar_items WHERE id = ?", aItem).status, "planned");
-  // B's own and legacy NULL tasks return to their origin sprint.
+  // B's own and legacy NULL tasks carried by the wizard return to their origin sprint.
   assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", bOpen.id).sprint_id, sprintB);
   assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", legacyNull.id).sprint_id, sprintB);
-  // Foreign dangling references are resolved without rewriting task content.
-  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", foreignRestore.id).sprint_id, sprintA);
-  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", foreignBacklog.id).sprint_id, null);
-  assert.equal(row(db, "SELECT carried_from_sprint_id FROM tasks WHERE id = ?", foreignBacklog.id).carried_from_sprint_id, null);
+  // Foreign tasks not moved by the wizard stay untouched (week record is kept on cancel).
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", foreignRestore.id).sprint_id, planned1);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", foreignBacklog.id).sprint_id, planned1);
 
-  // --- Cycle 2: start, grooming, finish ---
+  // --- Cycle 2: start, grooming, finish (saves plan), then Monday rollover ---
   assert.equal((await call("POST", "/api/planning/start", {}, s1, B)).status, 200);
-  const planned2 = row(db, "SELECT id FROM sprints WHERE status = 'planned' AND group_id = ?", B).id as number;
+  const planned2Row = row(db, "SELECT id, start_date FROM sprints WHERE status = 'planned' AND group_id = ?", B);
+  const planned2 = planned2Row.id as number;
   assert.equal((await call("POST", "/api/planning/step", { step: "grooming" }, s1, B)).status, 200);
   const bLate = (await call("POST", "/api/tasks", { title: "B late", sprintId: sprintB }, s1, B)).data;
   const fin = await call("POST", "/api/planning/finish", {}, s1, B);
   assert.equal(fin.status, 200);
   assert.equal(fin.data.id, planned2);
+  assert.equal(fin.data.status, "planned");
+  // Roll over on the planned week's Monday.
+  ensureCurrentWeek(db, B, planned2Row.start_date as string);
   // Foreign A tasks stay in the closed B sprint, untouched and not marked missed.
   assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", taskA.id).sprint_id, sprintB);
   assert.equal(row(db, "SELECT sprint_id, missed_at FROM tasks WHERE id = ?", recA.id).sprint_id, sprintB);
   assert.equal(row(db, "SELECT missed_at FROM tasks WHERE id = ?", recA.id).missed_at, null);
   assert.equal(row(db, "SELECT status FROM calendar_items WHERE id = ?", aItem).status, "planned");
   assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", legacyNull.id).sprint_id, planned2);
-  // B's own tasks still follow the normal finish rules.
+  // B's own tasks follow the Monday rollover rules.
   assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", bOpen.id).sprint_id, planned2);
-  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", bLate.id).sprint_id, null);
+  assert.equal(row(db, "SELECT sprint_id FROM tasks WHERE id = ?", bLate.id).sprint_id, planned2);
   assert.ok(row(db, "SELECT missed_at FROM tasks WHERE id = ?", bRec.id).missed_at);
   assert.equal(row(db, "SELECT status FROM calendar_items WHERE id = ?", bItem).status, "missed");
 });

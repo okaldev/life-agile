@@ -5,9 +5,11 @@ import { createSession, seedUsers } from "../src/auth/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { migrate, openDb, type DB } from "../src/db/db.ts";
 import { migration40 } from "../src/db/migration40.ts";
+import { MIGRATIONS } from "../src/db/migrations.ts";
 import { getSprint, getSprintByStatus, getTask, listSprints, listTasks, setAssignees } from "../src/db/repo.ts";
 import { createEvent } from "../src/domain/events.ts";
 import {
+  activatePlannedSprint,
   cancelPlanning,
   doneSpByUser,
   ensureAllWeeks,
@@ -842,15 +844,15 @@ test("migration 40: normal path creates index and records v40; duplicates warn, 
   const schemaVersion = (db: DB) =>
     (db.prepare("SELECT version FROM schema_version").get() as { version: number }).version;
 
-  // 1. Normal path: clean DB creates unique index and records version 40.
+  // 1. Normal path: clean DB creates unique index and records latest version.
   const db = openDb(":memory:");
   assert.equal(hasIndex(db), true);
-  assert.equal(schemaVersion(db), 40);
+  assert.equal(schemaVersion(db), MIGRATIONS.length);
 
   // Re-running migration40 / migrate is idempotent.
   assert.equal(migration40(db), true);
   migrate(db);
-  assert.equal(schemaVersion(db), 40);
+  assert.equal(schemaVersion(db), MIGRATIONS.length);
 
   // Duplicate (group_id, start_date) is rejected by the index.
   const gid = Number(db.prepare("INSERT INTO groups (name, kind, is_personal) VALUES ('W', 'shared', 0)").run().lastInsertRowid);
@@ -897,31 +899,31 @@ test("migration 40: normal path creates index and records v40; duplicates warn, 
     assert.equal(hasIndex(db), false);
     assert.equal(warnings.length, 2);
 
-    // Resolve duplicate manually; next boot creates the index and advances schema_version to 40 with no warning.
+    // Resolve duplicate manually; next boot creates the index and advances schema_version with no warning.
     db.prepare("UPDATE sprints SET start_date = '2026-11-09', end_date = '2026-11-15' WHERE id = ?").run(s2Id);
     assert.doesNotThrow(() => migrate(db));
-    assert.equal(schemaVersion(db), 40);
+    assert.equal(schemaVersion(db), MIGRATIONS.length);
     assert.equal(hasIndex(db), true);
     assert.equal(warnings.length, 2);
 
-    // 3. Partial migration path: index already exists while schema_version is 39 -> advances to 40 cleanly.
+    // 3. Partial migration path: index already exists while schema_version is 39 -> advances cleanly.
     db.prepare("UPDATE schema_version SET version = 39").run();
     assert.doesNotThrow(() => migrate(db));
-    assert.equal(schemaVersion(db), 40);
+    assert.equal(schemaVersion(db), MIGRATIONS.length);
     assert.equal(hasIndex(db), true);
     assert.equal(warnings.length, 2);
 
-    // 4. Legacy v40 DB missing the index: warns while duplicates exist, creates index once duplicates are gone.
+    // 4. Legacy v40+ DB missing the index: warns while duplicates exist, creates index once duplicates are gone.
     db.exec("DROP INDEX sprints_group_start_date");
     db.prepare("UPDATE sprints SET start_date = '2026-11-16', end_date = '2026-11-22' WHERE id = ?").run(s2Id);
     assert.doesNotThrow(() => migrate(db));
-    assert.equal(schemaVersion(db), 40);
+    assert.equal(schemaVersion(db), MIGRATIONS.length);
     assert.equal(hasIndex(db), false);
     assert.equal(warnings.length, 3);
 
     db.prepare("UPDATE sprints SET start_date = '2026-11-09', end_date = '2026-11-15' WHERE id = ?").run(s2Id);
     assert.doesNotThrow(() => migrate(db));
-    assert.equal(schemaVersion(db), 40);
+    assert.equal(schemaVersion(db), MIGRATIONS.length);
     assert.equal(hasIndex(db), true);
     assert.equal(warnings.length, 3);
   } finally {
@@ -1206,7 +1208,7 @@ test("H1: scheduled legacy NULL-group sprint closes only the previous NULL-group
   assert.equal(getTask(db, legacyTask)!.sprintId, legacyNew);
 });
 
-test("H1: finishPlanning without a workspace uses the planned sprint's own workspace", () => {
+test("H1: activatePlannedSprint without a workspace uses the planned sprint's own workspace", () => {
   const { db, wsA } = setupWorkspaces();
   const legacyOld = Number(
     db.prepare("INSERT INTO sprints (number, start_date, end_date, status) VALUES (1, '2026-11-02', '2026-11-08', 'active')").run().lastInsertRowid,
@@ -1215,7 +1217,7 @@ test("H1: finishPlanning without a workspace uses the planned sprint's own works
   const legacyNew = Number(
     db.prepare("INSERT INTO sprints (number, start_date, end_date, status) VALUES (2, '2026-11-09', '2026-11-15', 'planned')").run().lastInsertRowid,
   );
-  assert.equal(finishPlanning(db).id, legacyNew);
+  assert.equal(activatePlannedSprint(db).id, legacyNew);
   assert.equal(getSprint(db, shared.id)!.status, "active");
   assert.equal(getSprint(db, legacyOld)!.status, "closed");
 });
@@ -1492,27 +1494,32 @@ test("planning HTTP routes isolate workspace S from a newer NULL-group planned s
     assert.deepEqual(snapNull(), nullBefore);
   }
 
-  // POST /api/planning/cancel deletes only S's planned sprint and restores carried tasks to S's active sprint.
+  // POST /api/planning/cancel ends only S's planning session (keeps week row) and restores carried tasks to S's active sprint.
   {
     const { db, call, activeS, taskS, plannedS, snapNull, nullBefore } = initCase();
     assert.equal((await call("POST", "/api/planning/step", { step: "grooming" })).status, 200);
     assert.equal(getTask(db, taskS)!.sprintId, plannedS.id);
     const res = await call("POST", "/api/planning/cancel", {});
     assert.equal(res.status, 200);
-    assert.equal(getSprint(db, plannedS.id), null);
+    const after = getSprint(db, plannedS.id)!;
+    assert.equal(after.status, "planned");
+    assert.equal(after.planningStep, null);
+    assert.equal(after.scheduledAt, null);
     assert.equal(getSprint(db, activeS.id)!.status, "active");
     assert.equal(getTask(db, taskS)!.sprintId, activeS.id);
     assert.deepEqual(snapNull(), nullBefore);
   }
 
-  // POST /api/planning/finish activates only S's planned sprint and closes S's active sprint.
+  // POST /api/planning/finish saves only S's planned sprint without closing S's active sprint.
   {
     const { db, call, activeS, plannedS, snapNull, nullBefore } = initCase();
     const res = await call("POST", "/api/planning/finish", {});
     assert.equal(res.status, 200);
     assert.equal(res.data.id, plannedS.id);
-    assert.equal(res.data.status, "active");
-    assert.equal(getSprint(db, activeS.id)!.status, "closed");
+    assert.equal(res.data.status, "planned");
+    assert.equal(res.data.planningStep, null);
+    assert.ok(res.data.scheduledAt);
+    assert.equal(getSprint(db, activeS.id)!.status, "active");
     assert.deepEqual(snapNull(), nullBefore);
   }
 });
@@ -1713,9 +1720,11 @@ test("getSprintByStatus scoping, settleDoneTask, enterGrooming, and cancelPlanni
   setStep(db, "grooming", wsA);
   assert.equal(getTask(db, taskA)!.sprintId, plannedA.id);
   cancelPlanning(db, wsA);
-  assert.equal(getSprint(db, plannedA.id), null);
+  assert.equal(getSprint(db, plannedA.id)!.status, "planned");
+  assert.equal(getSprint(db, plannedA.id)!.planningStep, null);
   assert.equal(getTask(db, taskA)!.sprintId, activeA.id);
   assert.equal(getSprint(db, plannedNull)!.status, "planned");
+  assert.equal(getSprint(db, plannedNull)!.planningStep, "retro");
 
   // cancelPlanning(db) selecting NULL planned sprint restores NULL carried tasks to activeNull, not wsA/wsB.
   const nullCarried = Number(
@@ -1724,7 +1733,8 @@ test("getSprintByStatus scoping, settleDoneTask, enterGrooming, and cancelPlanni
       .run(plannedNull, activeNull).lastInsertRowid,
   );
   cancelPlanning(db);
-  assert.equal(getSprint(db, plannedNull), null);
+  assert.equal(getSprint(db, plannedNull)!.status, "planned");
+  assert.equal(getSprint(db, plannedNull)!.planningStep, null);
   assert.equal(getTask(db, nullCarried)!.sprintId, activeNull);
   assert.equal(getSprint(db, activeA.id)!.status, "active");
   assert.equal(getSprint(db, activeB.id)!.status, "active");
