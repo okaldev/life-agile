@@ -6,7 +6,7 @@ import { createSession, seedUsers } from "../src/auth/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDb, type DB } from "../src/db/db.ts";
 import { getSprint, getSprintByStatus, getTask, setAssignees } from "../src/db/repo.ts";
-import { ensureCurrentWeek, setStep, startPlanning } from "../src/domain/sprint.ts";
+import { ensureCurrentWeek, ensureWeekForDate, PastWeekError, setStep, startPlanning } from "../src/domain/sprint.ts";
 import { addDays, localNow, setTimeZone, today, weekStart } from "../src/domain/time.ts";
 import { tick } from "../src/jobs/scheduler.ts";
 
@@ -332,4 +332,70 @@ test("4A: cancelling a saved plan still reverts only the wizard's moves", async 
   assert.equal(getTask(db, outside)!.sprintId, nextId, "outside attachment stays");
   assert.equal(getTask(db, carried)!.sprintId, active.id, "carried task returns to the running week");
   assert.equal(getTask(db, fromBacklog)!.sprintId, null, "wizard move from backlog returns to backlog");
+});
+
+// ---------- weekStart validation ----------
+
+test("weekStart validation: POST and PATCH reject malformed and impossible dates without creating weeks", async () => {
+  const { db, wsA, alice, call } = setup();
+  ensureCurrentWeek(db, wsA);
+  const t = addTask(db, "x", wsA, null, [alice]);
+  const year = Number(today().slice(0, 4)) + 1;
+  const bad: unknown[] = [
+    "2027-13-01", "2027-00-10", "2027-01-32", "2027-01-00", "2027-02-29", "2027-02-30",
+    "2027-04-31", year + "-02-30", "2027-1-04", "20270104", " 2027-01-04", "2027-01-04T00:00:00Z", "", 20270104,
+  ];
+  const before = db.prepare("SELECT count(*) AS c FROM sprints").get();
+  for (const value of bad) {
+    const p = await call(alice, "PATCH", "/api/tasks/" + t, { weekStart: value });
+    assert.equal(p.status, 400, "PATCH " + JSON.stringify(value));
+    const c = await call(alice, "POST", "/api/tasks", { title: "bad", weekStart: value, assigneeIds: [alice] });
+    assert.equal(c.status, 400, "POST " + JSON.stringify(value));
+  }
+  assert.deepEqual(db.prepare("SELECT count(*) AS c FROM sprints").get(), before);
+  assert.equal(getTask(db, t)!.sprintId, null);
+  assert.throws(() => ensureWeekForDate(db, wsA, "2027-02-30"), PastWeekError);
+  const leap = ensureWeekForDate(db, null, "2028-02-29", "2028-02-28");
+  assert.equal(leap.sprint.startDate, "2028-02-28");
+});
+
+test("weekStart validation: up to 52 weeks ahead is allowed, 53rd week is rejected", async () => {
+  const { db, wsA, alice, call } = setup();
+  ensureCurrentWeek(db, wsA);
+  const cur = weekStart(today());
+  const t1 = addTask(db, "52", wsA, null, [alice]);
+  const t2 = addTask(db, "53", wsA, null, [alice]);
+  assert.equal((await call(alice, "PATCH", "/api/tasks/" + t1, { weekStart: addDays(cur, 52 * 7) })).status, 200);
+  assert.equal((await call(alice, "POST", "/api/tasks", { title: "52 sun", weekStart: addDays(cur, 52 * 7 + 6), assigneeIds: [alice] })).status, 201);
+  const far = addDays(cur, 53 * 7);
+  assert.equal((await call(alice, "PATCH", "/api/tasks/" + t2, { weekStart: far })).status, 400);
+  assert.equal((await call(alice, "POST", "/api/tasks", { title: "53", weekStart: far, assigneeIds: [alice] })).status, 400);
+  assert.equal(getTask(db, t2)!.sprintId, null);
+  assert.equal(sprintRows(db, wsA, far).length, 0);
+});
+
+test("planning_session_moves survive saving and are cleared only by cancel or Monday rollover", async () => {
+  const { db, wsA, alice, call } = setup();
+  ensureCurrentWeek(db, wsA);
+  const moves = (id: number) =>
+    (db.prepare("SELECT count(*) AS c FROM planning_session_moves WHERE sprint_id = ?").get(id) as { c: number }).c;
+  const t = addTask(db, "x", wsA, null, [alice]);
+  const p1 = (await call(alice, "POST", "/api/planning/start")).data;
+  await call(alice, "POST", "/api/planning/step", { step: "grooming" });
+  assert.equal((await call(alice, "PATCH", "/api/tasks/" + t, { sprintId: p1.id })).status, 200);
+  assert.equal(moves(p1.id), 1);
+  assert.equal((await call(alice, "POST", "/api/planning/finish")).status, 200);
+  assert.equal(moves(p1.id), 1);
+  assert.equal((await call(alice, "POST", "/api/planning/schedule")).status, 200);
+  assert.equal(moves(p1.id), 1);
+  assert.equal((await call(alice, "POST", "/api/planning/cancel")).status, 200);
+  assert.equal(moves(p1.id), 0);
+  const p2 = (await call(alice, "POST", "/api/planning/start")).data;
+  await call(alice, "POST", "/api/planning/step", { step: "grooming" });
+  assert.equal((await call(alice, "PATCH", "/api/tasks/" + t, { sprintId: p2.id })).status, 200);
+  assert.equal((await call(alice, "POST", "/api/planning/finish")).status, 200);
+  assert.equal(moves(p2.id), 1);
+  ensureCurrentWeek(db, wsA, p2.startDate);
+  assert.equal(moves(p2.id), 0);
+  assert.equal(getTask(db, t)!.sprintId, p2.id);
 });

@@ -10,6 +10,7 @@ import { canAccessRecord, sameGroup, usersInGroup } from "../domain/authz.ts";
 import { isGroupMember, isPersonalGroup, resolveTargetSync, syncedTaskClause, userOtherGroupIds } from "../domain/groups.ts";
 import { diffTask, listHistory, recordHistory } from "../domain/history.ts";
 import {
+  assertWeekDate,
   ensureWeekForDate,
   getPlanningSprint,
   PastWeekError,
@@ -29,6 +30,17 @@ const STATUS_TR: Record<string, string> = { todo: "Yapılacak", in_progress: "De
 function validUsers(db: DB, ids: number[], groupId: number | null): number[] {
   if (ids.length === 0 || !usersInGroup(db, ids, groupId)) throw new HttpError(400, "assigneeIds invalid");
   return ids;
+}
+
+/** weekStart is an explicit null (backlog) or a real calendar date in strict YYYY-MM-DD format. */
+function parseWeekStart(x: unknown): string | null {
+  if (x === null) return null;
+  try {
+    return assertWeekDate(x);
+  } catch (e) {
+    if (e instanceof PastWeekError) throw new HttpError(400, e.message);
+    throw e;
+  }
 }
 
 /** Validates referenced epicId, categoryId, and sprintId are accessible to the caller and belong to `groupId`. */
@@ -278,7 +290,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
       }
     }
     const hasWeekStart = "weekStart" in b;
-    const reqWeekStart = hasWeekStart ? v.date(b.weekStart, "weekStart") : undefined;
+    const reqWeekStart = hasWeekStart ? parseWeekStart(b.weekStart) : undefined;
     if (hasWeekStart && reqWeekStart === null && !("sprint_id" in cols)) cols.sprint_id = null;
     checkTaskRefs(db, user.id, gid, cols);
     const schedule = takeSchedule(cols);
@@ -366,7 +378,7 @@ export function taskRoutes(db: DB): Hono<AppEnv> {
       }
     }
     const hasWeekStart = "weekStart" in b;
-    const reqWeekStart = hasWeekStart ? v.date(b.weekStart, "weekStart") : undefined;
+    const reqWeekStart = hasWeekStart ? parseWeekStart(b.weekStart) : undefined;
     if (hasWeekStart && reqWeekStart === null && !("sprint_id" in cols)) cols.sprint_id = null;
     checkTaskRefs(db, userId, targetGid, cols, prev.sprintId);
     const schedule = takeSchedule(cols);

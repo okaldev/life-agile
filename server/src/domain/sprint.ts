@@ -95,6 +95,16 @@ export function listWeeks(db: DB, groupId: number, todayDate = today()): WeekSum
   }));
 }
 
+/** Validates a strict YYYY-MM-DD calendar date for week attachment. */
+export function assertWeekDate(x: unknown): string {
+  if (typeof x !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(x))
+    throw new PastWeekError("weekStart must be YYYY-MM-DD");
+  const parsed = new Date(x + "T00:00:00Z");
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== x)
+    throw new PastWeekError("weekStart must be a valid date");
+  return x;
+}
+
 /**
  * Resolves a YYYY-MM-DD date to the workspace's week sprint, creating a future planned week if missing.
  * - Past week (before current week's Monday): throws PastWeekError (nothing created).
@@ -107,7 +117,10 @@ export function ensureWeekForDate(
   rawDate: string,
   todayDate = today(),
 ): { sprint: Sprint; created: boolean } {
+  assertWeekDate(rawDate);
   const monday = weekStart(rawDate);
+  if (monday > addDays(weekStart(todayDate), 52 * 7))
+    throw new PastWeekError("cannot attach task more than 52 weeks ahead");
   return tx(db, () => {
     const active =
       groupId != null ? ensureCurrentWeek(db, groupId, todayDate).sprint : getSprintByStatus(db, "active", groupId);

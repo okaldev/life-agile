@@ -57,7 +57,7 @@ Both users see the same step. `planning_step` is stored on the planned sprint an
 
 ### 4. Save plan (`start`)
 - Summary: task count, SP per person, targets, goal.
-- Single action: **Planı kaydet** (`POST /api/planning/finish`). Early start ("Şimdi başlat") is removed: saving the plan runs `enterGrooming` if needed, sets `planning_step = NULL` and `scheduled_at = now` (same saved state as `POST /api/planning/schedule`), clears `planning_session_moves`, and keeps the current week active. Calling finish again on a saved plan is idempotent.
+- Single action: **Planı kaydet** (`POST /api/planning/finish`). Early start ("Şimdi başlat") is removed: saving the plan runs `enterGrooming` if needed, sets `planning_step = NULL` and `scheduled_at = now` (same saved state as `POST /api/planning/schedule`), keeps `planning_session_moves` (cleared only when planning is cancelled or when the week rolls over), and keeps the current week active. Calling finish again on a saved plan is idempotent.
 
 ### Saved plan (automatic Monday 00:00 start)
 
