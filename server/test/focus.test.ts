@@ -312,7 +312,10 @@ test("focus api: rhythm with breaks, mandatory answers, plan edit, activities", 
   ]);
 });
 
-test("focus api: break overrun stops the session at the break end", async () => {
+test("focus api: break overrun stops the session at the break end", async (ctx) => {
+  // Fixed midday time: shifting the session 45 minutes back must keep it on the same day.
+  ctx.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-04T09:00:00Z") }); // 12:00 Europe/Istanbul
+  ctx.after(() => ctx.mock.timers.reset());
   const { db, call } = setup();
   const s = (await call("POST", "/api/focus/start", { mode: "open", breakMin: 10 })).json;
   await call("POST", "/api/focus/current/stop");
