@@ -7,7 +7,18 @@ import { migrate, openDb, type DB } from "../src/db/db.ts";
 import { migration40 } from "../src/db/migration40.ts";
 import { getSprint, getSprintByStatus, getTask, listSprints, listTasks, setAssignees } from "../src/db/repo.ts";
 import { createEvent } from "../src/domain/events.ts";
-import { doneSpByUser, ensureAllWeeks, ensureCurrentWeek, finishPlanning, schedulePlanning, setStep, startPlanning } from "../src/domain/sprint.ts";
+import {
+  cancelPlanning,
+  doneSpByUser,
+  ensureAllWeeks,
+  ensureCurrentWeek,
+  enterGrooming,
+  finishPlanning,
+  schedulePlanning,
+  setStep,
+  settleDoneTask,
+  startPlanning,
+} from "../src/domain/sprint.ts";
 import { addDays, localNow, setTimeZone, today, weekStart } from "../src/domain/time.ts";
 import { tick } from "../src/jobs/scheduler.ts";
 import { addClient } from "../src/realtime/hub.ts";
@@ -1408,4 +1419,349 @@ test("concurrent catch-up and reruns reuse existing weeks without violating the 
     if (db) db.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function setupPlanningHttp() {
+  const ctx = setupWorkspaces();
+  const app = createApp(ctx.db, ctx.cfg);
+  const sid = createSession(ctx.db, ctx.alice).id;
+  const call = async (method: string, path: string, body?: unknown, groupId = ctx.wsA) => {
+    const res = await app.request(path, {
+      method,
+      headers: {
+        cookie: `la_session=${sid}`,
+        "x-group-id": String(groupId),
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: await res.json() };
+  };
+  return { ...ctx, app, call };
+}
+
+test("planning HTTP routes isolate workspace S from a newer NULL-group planned sprint (S has its own planned sprint)", async () => {
+  const currentStart = weekStart(today());
+  const nextStart = addDays(currentStart, 7);
+  const nextEnd = addDays(nextStart, 6);
+
+  const initCase = () => {
+    const ctx = setupPlanningHttp();
+    const { db, wsA, alice } = ctx;
+    const activeS = ensureCurrentWeek(db, wsA).sprint;
+    const taskS = addTask(db, { title: "S open task", groupId: wsA, sprintId: activeS.id, assignees: [alice], sp: 2 });
+    const plannedS = startPlanning(db, today(), wsA);
+    assert.equal(plannedS.startDate, nextStart);
+    assert.equal(plannedS.planningStep, "retro");
+    // Insert a newer NULL-group planned sprint (higher id than plannedS).
+    const plannedNullId = Number(
+      db
+        .prepare(
+          `INSERT INTO sprints (number, start_date, end_date, status, goal, planning_step, group_id)
+           VALUES (99, ?, ?, 'planned', 'legacy plan', 'retro', NULL)`,
+        )
+        .run(nextStart, nextEnd).lastInsertRowid,
+    );
+    assert.ok(plannedNullId > plannedS.id);
+    const snapNull = () => ({ ...getSprint(db, plannedNullId)! });
+    return { ...ctx, activeS, taskS, plannedS, plannedNullId, nullBefore: snapNull(), snapNull };
+  };
+
+  // POST /api/planning/step affects only S's planned sprint.
+  {
+    const { db, call, activeS, taskS, plannedS, snapNull, nullBefore } = initCase();
+    const res = await call("POST", "/api/planning/step", { step: "grooming" });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.id, plannedS.id);
+    assert.equal(res.data.planningStep, "grooming");
+    assert.ok(res.data.groomedAt);
+    assert.equal(getTask(db, taskS)!.sprintId, plannedS.id);
+    assert.equal(getSprint(db, activeS.id)!.status, "active");
+    assert.deepEqual(snapNull(), nullBefore);
+  }
+
+  // POST /api/planning/schedule schedules only S's planned sprint.
+  {
+    const { db, call, activeS, plannedS, snapNull, nullBefore } = initCase();
+    const res = await call("POST", "/api/planning/schedule", {});
+    assert.equal(res.status, 200);
+    assert.equal(res.data.id, plannedS.id);
+    assert.equal(res.data.planningStep, null);
+    assert.ok(res.data.scheduledAt);
+    assert.equal(getSprint(db, activeS.id)!.status, "active");
+    assert.deepEqual(snapNull(), nullBefore);
+  }
+
+  // POST /api/planning/cancel deletes only S's planned sprint and restores carried tasks to S's active sprint.
+  {
+    const { db, call, activeS, taskS, plannedS, snapNull, nullBefore } = initCase();
+    assert.equal((await call("POST", "/api/planning/step", { step: "grooming" })).status, 200);
+    assert.equal(getTask(db, taskS)!.sprintId, plannedS.id);
+    const res = await call("POST", "/api/planning/cancel", {});
+    assert.equal(res.status, 200);
+    assert.equal(getSprint(db, plannedS.id), null);
+    assert.equal(getSprint(db, activeS.id)!.status, "active");
+    assert.equal(getTask(db, taskS)!.sprintId, activeS.id);
+    assert.deepEqual(snapNull(), nullBefore);
+  }
+
+  // POST /api/planning/finish activates only S's planned sprint and closes S's active sprint.
+  {
+    const { db, call, activeS, plannedS, snapNull, nullBefore } = initCase();
+    const res = await call("POST", "/api/planning/finish", {});
+    assert.equal(res.status, 200);
+    assert.equal(res.data.id, plannedS.id);
+    assert.equal(res.data.status, "active");
+    assert.equal(getSprint(db, activeS.id)!.status, "closed");
+    assert.deepEqual(snapNull(), nullBefore);
+  }
+});
+
+test("planning HTTP routes do not touch a newer NULL-group planned sprint or close S's active sprint when S has no planned sprint", async () => {
+  const { db, wsA, call } = setupPlanningHttp();
+  const currentStart = weekStart(today());
+  const nextStart = addDays(currentStart, 7);
+  const nextEnd = addDays(nextStart, 6);
+
+  const activeS = ensureCurrentWeek(db, wsA).sprint;
+  const plannedNullId = Number(
+    db
+      .prepare(
+        `INSERT INTO sprints (number, start_date, end_date, status, goal, planning_step, group_id)
+         VALUES (99, ?, ?, 'planned', 'legacy plan', 'retro', NULL)`,
+      )
+      .run(nextStart, nextEnd).lastInsertRowid,
+  );
+  assert.ok(plannedNullId > activeS.id);
+  const nullBefore = { ...getSprint(db, plannedNullId)! };
+
+  const stepRes = await call("POST", "/api/planning/step", { step: "grooming" });
+  assert.equal(stepRes.status, 409);
+  assert.equal(getSprint(db, activeS.id)!.status, "active");
+  assert.deepEqual(getSprint(db, plannedNullId), nullBefore);
+
+  const schedRes = await call("POST", "/api/planning/schedule", {});
+  assert.equal(schedRes.status, 409);
+  assert.equal(getSprint(db, activeS.id)!.status, "active");
+  assert.deepEqual(getSprint(db, plannedNullId), nullBefore);
+
+  const finRes = await call("POST", "/api/planning/finish", {});
+  assert.equal(finRes.status, 409);
+  assert.equal(getSprint(db, activeS.id)!.status, "active");
+  assert.deepEqual(getSprint(db, plannedNullId), nullBefore);
+
+  const cancelRes = await call("POST", "/api/planning/cancel", {});
+  assert.equal(cancelRes.status, 200);
+  assert.equal(getSprint(db, activeS.id)!.status, "active");
+  assert.deepEqual(getSprint(db, plannedNullId), nullBefore);
+
+  // Starting planning in S creates a new planned sprint for S and leaves the NULL planned sprint untouched.
+  const startRes = await call("POST", "/api/planning/start", {});
+  assert.equal(startRes.status, 200);
+  assert.notEqual(startRes.data.id, plannedNullId);
+  assert.equal(
+    (db.prepare("SELECT group_id FROM sprints WHERE id = ?").get(startRes.data.id) as { group_id: number | null }).group_id,
+    wsA,
+  );
+  assert.deepEqual(getSprint(db, plannedNullId), nullBefore);
+});
+
+test("POST /api/planning/start succeeds (no UNIQUE 500) when S has no active sprint and a NULL-group active sprint exists", async () => {
+  const currentStart = weekStart(today());
+  const currentEnd = addDays(currentStart, 6);
+  const oldStart = addDays(currentStart, -14);
+  const oldEnd = addDays(currentStart, -8);
+
+  // Case 1: S has no active sprint (only a closed current week), and a newer NULL active sprint exists for an older week.
+  // Before the fix, getSprintByStatus("active", wsA) returned the NULL active sprint, nextSprintStart computed
+  // currentStart, and INSERT failed with UNIQUE (group_id, start_date) -> HTTP 500.
+  {
+    const { db, wsA, call } = setupPlanningHttp();
+    const closedS = Number(
+      db
+        .prepare(
+          `INSERT INTO sprints (number, start_date, end_date, status, closed_at, group_id)
+           VALUES (1, ?, ?, 'closed', '2026-12-28T10:00:00Z', ?)`,
+        )
+        .run(currentStart, currentEnd, wsA).lastInsertRowid,
+    );
+    const nullActive = Number(
+      db
+        .prepare(
+          `INSERT INTO sprints (number, start_date, end_date, status, group_id)
+           VALUES (1, ?, ?, 'active', NULL)`,
+        )
+        .run(oldStart, oldEnd).lastInsertRowid,
+    );
+    assert.ok(nullActive > closedS);
+
+    const res = await call("POST", "/api/planning/start", {});
+    assert.equal(res.status, 200);
+    assert.equal(res.data.startDate, addDays(currentStart, 7));
+    assert.equal(getSprint(db, closedS)!.status, "active");
+    assert.equal(getSprint(db, nullActive)!.status, "active");
+  }
+
+  // Deterministic non-Sunday Thursday check via startPlanning (always exercises the Mon-Sat UNIQUE collision path).
+  {
+    const { db, wsA } = setupWorkspaces();
+    const closedS = Number(
+      db
+        .prepare(
+          `INSERT INTO sprints (number, start_date, end_date, status, closed_at, group_id)
+           VALUES (1, '2026-11-09', '2026-11-15', 'closed', '2026-11-10T10:00:00Z', ?)`,
+        )
+        .run(wsA).lastInsertRowid,
+    );
+    const nullActive = Number(
+      db
+        .prepare(
+          `INSERT INTO sprints (number, start_date, end_date, status, group_id)
+           VALUES (1, '2026-10-26', '2026-11-01', 'active', NULL)`,
+        )
+        .run().lastInsertRowid,
+    );
+    assert.ok(nullActive > closedS);
+
+    const planned = startPlanning(db, "2026-11-12", wsA);
+    assert.equal(planned.startDate, "2026-11-16");
+    assert.equal(getSprint(db, closedS)!.status, "active");
+    assert.equal(getSprint(db, nullActive)!.status, "active");
+  }
+
+  // Case 2: S has no sprints at all and a NULL active sprint exists.
+  {
+    const { db, wsA, call } = setupPlanningHttp();
+    const nullActive = Number(
+      db
+        .prepare(
+          `INSERT INTO sprints (number, start_date, end_date, status, group_id)
+           VALUES (1, ?, ?, 'active', NULL)`,
+        )
+        .run(oldStart, oldEnd).lastInsertRowid,
+    );
+
+    const res = await call("POST", "/api/planning/start", {});
+    assert.equal(res.status, 200);
+    assert.equal(res.data.startDate, addDays(currentStart, 7));
+    assert.equal(getSprintByStatus(db, "active", wsA)!.startDate, currentStart);
+    assert.equal(getSprint(db, nullActive)!.status, "active");
+  }
+});
+
+test("getSprintByStatus scoping, settleDoneTask, enterGrooming, and cancelPlanning do not cross NULL and workspace groups", () => {
+  const { db, alice, carol, wsA, wsB } = setupWorkspaces();
+  const activeA = ensureCurrentWeek(db, wsA, "2026-11-10").sprint;
+  const plannedA = startPlanning(db, "2026-11-10", wsA);
+  const activeB = ensureCurrentWeek(db, wsB, "2026-11-10").sprint;
+
+  const activeNull = Number(
+    db
+      .prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (1, '2026-11-09', '2026-11-15', 'active', NULL)")
+      .run().lastInsertRowid,
+  );
+  const plannedNull = Number(
+    db
+      .prepare("INSERT INTO sprints (number, start_date, end_date, status, planning_step, group_id) VALUES (2, '2026-11-16', '2026-11-22', 'planned', 'retro', NULL)")
+      .run().lastInsertRowid,
+  );
+
+  // 3-way getSprintByStatus: number = exact workspace, null = NULL-only, undefined = unscoped latest.
+  assert.equal(getSprintByStatus(db, "active", wsA)!.id, activeA.id);
+  assert.equal(getSprintByStatus(db, "planned", wsA)!.id, plannedA.id);
+  assert.equal(getSprintByStatus(db, "planned", wsB), null);
+  assert.equal(getSprintByStatus(db, "active", null)!.id, activeNull);
+  assert.equal(getSprintByStatus(db, "planned", null)!.id, plannedNull);
+  assert.equal(getSprintByStatus(db, "planned")!.id, plannedNull);
+
+  // settleDoneTask: NULL-group task in wsA planned sprint settles into wsA active sprint (not newer activeB/activeNull).
+  const nullTaskInA = Number(
+    db.prepare("INSERT INTO tasks (title, group_id, sprint_id, status) VALUES ('legacy in A', NULL, ?, 'done')").run(plannedA.id).lastInsertRowid,
+  );
+  assert.equal(settleDoneTask(db, nullTaskInA), true);
+  assert.equal(getTask(db, nullTaskInA)!.sprintId, activeA.id);
+
+  // settleDoneTask: NULL-group task in NULL planned sprint settles into NULL active sprint, never into a workspace active sprint.
+  const nullTaskInNull = Number(
+    db.prepare("INSERT INTO tasks (title, group_id, sprint_id, status) VALUES ('legacy in null', NULL, ?, 'done')").run(plannedNull).lastInsertRowid,
+  );
+  assert.equal(settleDoneTask(db, nullTaskInNull), true);
+  assert.equal(getTask(db, nullTaskInNull)!.sprintId, activeNull);
+
+  // settleDoneTask: when no NULL active sprint exists, a NULL-group task in a NULL planned sprint must NOT move into wsA/wsB.
+  db.prepare("UPDATE sprints SET status = 'closed' WHERE id = ?").run(activeNull);
+  const nullTaskNoActive = Number(
+    db.prepare("INSERT INTO tasks (title, group_id, sprint_id, status) VALUES ('orphan legacy', NULL, ?, 'done')").run(plannedNull).lastInsertRowid,
+  );
+  assert.equal(settleDoneTask(db, nullTaskNoActive), false);
+  assert.equal(getTask(db, nullTaskNoActive)!.sprintId, plannedNull);
+
+  // settleDoneTask: foreign workspace task in another workspace's planned sprint does not settle.
+  const foreignInA = addTask(db, { title: "B in A", groupId: wsB, sprintId: plannedA.id, assignees: [carol], status: "done" });
+  assert.equal(settleDoneTask(db, foreignInA), false);
+  assert.equal(getTask(db, foreignInA)!.sprintId, plannedA.id);
+
+  // enterGrooming on a NULL-group planned sprint (with groupId omitted) must NOT pull tasks from wsA/wsB active sprints.
+  const taskA = addTask(db, { title: "A open", groupId: wsA, sprintId: activeA.id, assignees: [alice] });
+  const taskB = addTask(db, { title: "B open", groupId: wsB, sprintId: activeB.id, assignees: [carol] });
+  enterGrooming(db, plannedNull);
+  assert.equal(getTask(db, taskA)!.sprintId, activeA.id);
+  assert.equal(getTask(db, taskB)!.sprintId, activeB.id);
+
+  // cancelPlanning(db, wsA) restores wsA's carried task to activeA even when a newer NULL active sprint exists.
+  db.prepare("UPDATE sprints SET status = 'active' WHERE id = ?").run(activeNull);
+  setStep(db, "grooming", wsA);
+  assert.equal(getTask(db, taskA)!.sprintId, plannedA.id);
+  cancelPlanning(db, wsA);
+  assert.equal(getSprint(db, plannedA.id), null);
+  assert.equal(getTask(db, taskA)!.sprintId, activeA.id);
+  assert.equal(getSprint(db, plannedNull)!.status, "planned");
+
+  // cancelPlanning(db) selecting NULL planned sprint restores NULL carried tasks to activeNull, not wsA/wsB.
+  const nullCarried = Number(
+    db
+      .prepare("INSERT INTO tasks (title, group_id, sprint_id, carried_from_sprint_id) VALUES ('null carried', NULL, ?, ?)")
+      .run(plannedNull, activeNull).lastInsertRowid,
+  );
+  cancelPlanning(db);
+  assert.equal(getSprint(db, plannedNull), null);
+  assert.equal(getTask(db, nullCarried)!.sprintId, activeNull);
+  assert.equal(getSprint(db, activeA.id)!.status, "active");
+  assert.equal(getSprint(db, activeB.id)!.status, "active");
+});
+
+test("applyRule on recurring rules (including NULL-group rules) selects only the workspace sprint, never a newer NULL sprint", async () => {
+  const { db, wsA, alice, call } = setupPlanningHttp();
+  const currentStart = weekStart(today());
+  const currentEnd = addDays(currentStart, 6);
+  const activeS = ensureCurrentWeek(db, wsA).sprint;
+  const activeNull = Number(
+    db
+      .prepare("INSERT INTO sprints (number, start_date, end_date, status, group_id) VALUES (1, ?, ?, 'active', NULL)")
+      .run(currentStart, currentEnd).lastInsertRowid,
+  );
+  assert.ok(activeNull > activeS.id);
+
+  // Legacy NULL-group recurring rule edited from workspace S.
+  const nullRuleId = Number(
+    db
+      .prepare("INSERT INTO recurring_rules (title, freq, weekdays_mask, active, group_id) VALUES ('Legacy Daily', 'daily', 0, 1, NULL)")
+      .run().lastInsertRowid,
+  );
+  db.prepare("INSERT INTO recurring_rule_assignees (rule_id, user_id) VALUES (?, ?)").run(nullRuleId, alice);
+
+  const patchNull = await call("PATCH", `/api/recurring/${nullRuleId}`, { title: "Legacy Daily Updated" });
+  assert.equal(patchNull.status, 200);
+  const nullRuleTasks = listTasks(db, "t.recurring_rule_id = ?", nullRuleId);
+  assert.ok(nullRuleTasks.length > 0);
+  assert.ok(nullRuleTasks.every((t) => t.sprintId === activeS.id));
+  assert.equal(listTasks(db, "t.sprint_id = ?", activeNull).length, 0);
+
+  // Workspace-S recurring rule created via POST /api/recurring.
+  const createRes = await call("POST", "/api/recurring", { title: "S Daily", freq: "daily", assigneeIds: [alice] });
+  assert.equal(createRes.status, 201);
+  const sRuleTasks = listTasks(db, "t.recurring_rule_id = ?", createRes.data.id);
+  assert.ok(sRuleTasks.length > 0);
+  assert.ok(sRuleTasks.every((t) => t.sprintId === activeS.id));
+  assert.equal(listTasks(db, "t.sprint_id = ?", activeNull).length, 0);
 });

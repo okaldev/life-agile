@@ -204,11 +204,19 @@ function inClause(col: string, ids?: number[]): { sql: string; params: number[] 
   return { sql: `${col} IN (${ids.map(() => "?").join(",")})`, params: ids };
 }
 
-export function getSprintByStatus(db: DB, status: "active" | "planned", groupId?: number): Sprint | null {
+/**
+ * Returns the latest active or planned sprint.
+ * - `number`: exact workspace match (`group_id = ?`), excluding legacy NULL-group sprints.
+ * - `null`: legacy NULL-group sprints only (`group_id IS NULL`).
+ * - `undefined`: unscoped legacy internal lookup across all sprints.
+ */
+export function getSprintByStatus(db: DB, status: "active" | "planned", groupId?: number | null): Sprint | null {
   const r = (
-    groupId != null
-      ? db.prepare("SELECT * FROM sprints WHERE status = ? AND (group_id = ? OR group_id IS NULL) ORDER BY id DESC LIMIT 1").get(status, groupId)
-      : db.prepare("SELECT * FROM sprints WHERE status = ? ORDER BY id DESC LIMIT 1").get(status)
+    groupId === undefined
+      ? db.prepare("SELECT * FROM sprints WHERE status = ? ORDER BY id DESC LIMIT 1").get(status)
+      : groupId === null
+        ? db.prepare("SELECT * FROM sprints WHERE status = ? AND group_id IS NULL ORDER BY id DESC LIMIT 1").get(status)
+        : db.prepare("SELECT * FROM sprints WHERE status = ? AND group_id = ? ORDER BY id DESC LIMIT 1").get(status, groupId)
   ) as Row | undefined;
   return r ? mapSprint(db, r) : null;
 }
