@@ -193,12 +193,23 @@ function PrevActionCard({ item }: { item: RetroItem }) {
   );
 }
 
+/** Three live retro columns (İyi giden, Kötü giden, Aksiyonlar) with add, delete, and action-to-task. */
+export function RetroColumns({ sprintId, person = null }: { sprintId: number; person?: number | null }) {
+  const allItems = useRetro(sprintId);
+  const items = person == null ? allItems : allItems.filter((i) => i.userId === person);
+  return (
+    <div className="grid gap-3 md:grid-cols-3">
+      {KINDS.map((k) => (
+        <Column key={k} kind={k} sprintId={sprintId} items={items.filter((i) => i.kind === k)} />
+      ))}
+    </div>
+  );
+}
+
 export function RetroStep() {
   const { state } = useStore();
   const active = state.activeSprint!;
   const [person, setPerson] = useState<number | null>(null);
-  const allItems = useRetro(active.id);
-  const items = person == null ? allItems : allItems.filter((i) => i.userId === person);
   const all = useSprintStats();
   const report = useSprintReport(active.id, person);
   const [showData, setShowData] = useState(true);
@@ -264,11 +275,7 @@ export function RetroStep() {
           </div>
         </section>
       )}
-      <div className="grid gap-3 md:grid-cols-3">
-        {KINDS.map((k) => (
-          <Column key={k} kind={k} sprintId={active.id} items={items.filter((i) => i.kind === k)} />
-        ))}
-      </div>
+      <RetroColumns sprintId={active.id} person={person} />
       <div className="flex justify-end">
         <Button onClick={() => void goStep("grooming")}>
           Grooming'e geç <ArrowRight className="size-4" />

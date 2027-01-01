@@ -12,9 +12,9 @@ import { PanelProvider, PanelDescription as DialogDescription, PanelFooter as Di
 import { EpicDetail } from "./epics/EpicDetail";
 import { Textarea } from "@/components/ui/textarea";
 import { focusTask, useStore } from "@/lib/store";
-import { Choice, taskFields, TaskView, WorkspacePill } from "./TaskView";
+import { buildWeekOptions, Choice, taskFields, TaskView, WorkspacePill } from "./TaskView";
 
-export type TaskDraft = Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; endDate?: string | null };
+export type TaskDraft = Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; endDate?: string | null; weekStart?: string | null };
 
 interface DialogApi {
   /** Opens a task. blockId: the calendar part it was opened from (shows the part line with done/missed). */
@@ -128,16 +128,14 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
   }
   const selectedGroup = state.groups.find((g) => g.id === (task.groupId ?? state.activeGroupId)) ?? state.groups[0] ?? null;
   const sameGroup = !selectedGroup || selectedGroup.id === state.activeGroupId;
-  const sprintOptions = [
-    { key: "backlog", value: null as number | null, label: <>Backlog</> },
-    ...(sameGroup && state.activeSprint
-      ? [{ key: "a", value: state.activeSprint.id as number | null, label: <>Sprint {state.activeSprint.number} · aktif</> }]
-      : []),
-    ...(sameGroup && state.plannedSprint
-      ? [{ key: "p", value: state.plannedSprint.id as number | null, label: <>Sprint {state.plannedSprint.number} · planlanan</> }]
-      : []),
-  ];
-  const sprintLabel = sprintOptions.find((o) => o.value === (task.sprintId ?? null))?.label ?? <>Backlog</>;
+  const weekChoices = buildWeekOptions(state, sameGroup);
+  const sprintOptions = weekChoices.map((w) => ({ key: w.key, value: w.key, label: <>{w.label}</> }));
+  const selectedWeekKey = task.weekStart
+    ? (weekChoices.find((w) => w.weekStart === task.weekStart)?.key ?? `w:${task.weekStart}`)
+    : task.sprintId != null
+      ? (weekChoices.find((w) => w.sprintId === task.sprintId)?.key ?? "backlog")
+      : "backlog";
+  const sprintLabel = sprintOptions.find((o) => o.value === selectedWeekKey)?.label ?? <>Backlog</>;
   const submit = async (e?: { preventDefault(): void }) => {
     e?.preventDefault();
     if (!title.trim() || busy) return;
@@ -178,9 +176,14 @@ function NewTask({ draft, onClose }: { draft: TaskDraft; onClose: () => void }) 
           <ScheduleBadge task={task} onChange={set} />
           <Choice
             look="pill"
-            value={task.sprintId ?? null}
+            value={selectedWeekKey}
             options={sprintOptions}
-            onSelect={(sprintId) => set({ sprintId })}
+            onSelect={(key) => {
+              const opt = weekChoices.find((w) => w.key === key);
+              if (!opt || opt.key === "backlog") set({ sprintId: null, weekStart: undefined });
+              else if (opt.sprintId != null) set({ sprintId: opt.sprintId, weekStart: undefined });
+              else set({ sprintId: null, weekStart: opt.weekStart });
+            }}
             display={
               <>
                 <Layers3 className="size-3.5 text-muted-foreground" />

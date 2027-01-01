@@ -19,6 +19,7 @@ import {
   type Task,
   type UiFeatures,
   type User,
+  type WeekSummary,
 } from "@shared/types.ts";
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
 import { api, getStoredGroupId, setStoredGroupId } from "./api";
@@ -40,6 +41,7 @@ export interface State {
   activeSprint: Sprint | null;
   plannedSprint: Sprint | null;
   activeSprintIds: number[];
+  weeks: WeekSummary[];
   tasks: Record<number, Task>;
   rules: RecurringRule[];
   presence: Record<number, Presence>;
@@ -95,6 +97,7 @@ const initial: State = {
   activeSprint: null,
   plannedSprint: null,
   activeSprintIds: [],
+  weeks: [],
   tasks: {},
   rules: [],
   presence: {},
@@ -143,6 +146,7 @@ function reducer(s: State, a: Action): State {
         activeSprint: d.activeSprint,
         plannedSprint: d.plannedSprint,
         activeSprintIds: d.activeSprintIds ?? (d.activeSprint ? [d.activeSprint.id] : []),
+        weeks: d.weeks ?? [],
         tasks: Object.fromEntries(d.tasks.map((t) => [t.id, t])),
         rules: d.recurringRules,
         presence: Object.fromEntries(d.presence.map((p) => [p.userId, p])),
@@ -214,8 +218,11 @@ interface StoreApi {
   dispatch: (a: Action) => void;
   reload: () => Promise<void>;
   /** Applies a task locally before the server answers. */
-  patchTask: (id: number, patch: Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean }) => Promise<Task | null>;
-  createTask: (body: Partial<Task> & { title: string; assigneeIds: number[] }) => Promise<Task>;
+  patchTask: (
+    id: number,
+    patch: Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; cancelled?: boolean; weekStart?: string | null },
+  ) => Promise<Task | null>;
+  createTask: (body: Partial<Task> & { title: string; assigneeIds: number[]; endDate?: string | null; weekStart?: string | null }) => Promise<Task>;
   deleteTask: (id: number) => Promise<void>;
   setView: (v: ViewFilter) => void;
   switchGroup: (groupId: number) => Promise<void>;
@@ -355,24 +362,34 @@ export function StoreProvider({ page, children }: { page: string; children: Reac
     };
   }, [page, reload, state.activeGroupId]);
 
-  const patchTask = useCallback(async (id: number, patch: Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; cancelled?: boolean }) => {
-    const prev = stateRef.current.tasks[id];
-    if (prev) dispatch({ type: "task", task: { ...prev, ...patch } });
-    try {
-      const task = await api.patch<Task>(`/api/tasks/${id}`, patch);
+  const patchTask = useCallback(
+    async (
+      id: number,
+      patch: Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; cancelled?: boolean; weekStart?: string | null },
+    ) => {
+      const prev = stateRef.current.tasks[id];
+      const { weekStart: _weekStart, ...optimistic } = patch;
+      if (prev) dispatch({ type: "task", task: { ...prev, ...optimistic } });
+      try {
+        const task = await api.patch<Task>(`/api/tasks/${id}`, patch);
+        dispatch({ type: "task", task });
+        return task;
+      } catch {
+        if (prev) dispatch({ type: "task", task: prev });
+        return null;
+      }
+    },
+    [],
+  );
+
+  const createTask = useCallback(
+    async (body: Partial<Task> & { title: string; assigneeIds: number[]; endDate?: string | null; weekStart?: string | null }) => {
+      const task = await api.post<Task>("/api/tasks", body);
       dispatch({ type: "task", task });
       return task;
-    } catch {
-      if (prev) dispatch({ type: "task", task: prev });
-      return null;
-    }
-  }, []);
-
-  const createTask = useCallback(async (body: Partial<Task> & { title: string; assigneeIds: number[]; endDate?: string | null }) => {
-    const task = await api.post<Task>("/api/tasks", body);
-    dispatch({ type: "task", task });
-    return task;
-  }, []);
+    },
+    [],
+  );
 
   const deleteTask = useCallback(async (id: number) => {
     await api.del(`/api/tasks/${id}`);

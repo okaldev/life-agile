@@ -148,12 +148,13 @@ export default function BoardPage() {
     if (task && status && task.status !== status) void patchTask(task.id, { status });
   };
 
+  const hasPlan = !!(state.plannedSprint?.planningStep || state.plannedSprint?.scheduledAt);
   const startPlanning = async () => {
     if (
-      !state.plannedSprint &&
+      !hasPlan &&
       !(await ask({
-        title: "Hafta kapanış ve planlama başlasın mı?",
-        description: "Sırasıyla retro, grooming ve estimation adımları açılır. İkiniz de aynı ekranı görürsünüz.",
+        title: "Gelecek hafta planlansın mı?",
+        description: "Aktif hafta çalışmaya devam eder. Sırasıyla retro, grooming ve estimation adımları açılır. İkiniz de aynı ekranı görürsünüz.",
         confirmText: "Başlat",
         destructive: false,
       }))
@@ -182,9 +183,9 @@ export default function BoardPage() {
           Gelecek tekrarlar
         </label>
         <div className="ml-auto flex gap-2">
-          {!state.plannedSprint && (
+          {!hasPlan && (
             <Button variant="outline" size="sm" onClick={startPlanning}>
-              Sprinti kapat ve planla
+              Haftayı planla
             </Button>
           )}
           <Button size="sm" onClick={() => openNew({ sprintId: sprint.id, date: null })}>

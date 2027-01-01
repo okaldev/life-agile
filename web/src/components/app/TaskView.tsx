@@ -22,7 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, api } from "@/lib/api";
-import { relativeTime, weekLabel } from "@/lib/dates";
+import { addDays, relativeTime, shortDate, todayLocal, weekLabel, weekStart } from "@/lib/dates";
 import { useStore } from "@/lib/store";
 import { PRIORITY_LABEL, STATUS_LABEL } from "@/lib/strings";
 import { cn } from "@/lib/utils";
@@ -39,7 +39,59 @@ import { whenLabel } from "./When";
 import { PartsSection, ProgressControl } from "./TaskParts";
 import { WorkspaceIcon } from "./WorkspaceSwitcher";
 
-export type Patch = Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; cancelled?: boolean };
+export type Patch = Partial<Task> & { assigneeIds?: number[]; unplanned?: boolean; cancelled?: boolean; weekStart?: string | null };
+
+export interface WeekChoice {
+  key: string;
+  sprintId: number | null;
+  weekStart: string | null;
+  label: string;
+}
+
+/** Builds Backlog + current week + existing future weeks + next 8 upcoming Mondays. */
+export function buildWeekOptions(state: StoreState, sameGroup: boolean): WeekChoice[] {
+  const out: WeekChoice[] = [{ key: "backlog", sprintId: null, weekStart: null, label: "Backlog" }];
+  const base = state.activeSprint ? weekStart(state.activeSprint.startDate) : weekStart(state.today || todayLocal());
+  if (sameGroup && state.activeSprint) {
+    out.push({
+      key: `s:${state.activeSprint.id}`,
+      sprintId: state.activeSprint.id,
+      weekStart: state.activeSprint.startDate,
+      label: `${weekLabel(state.activeSprint, "short")} · bu hafta`,
+    });
+  } else {
+    out.push({
+      key: `w:${base}`,
+      sprintId: null,
+      weekStart: base,
+      label: `${weekLabel({ startDate: base }, "short")} · bu hafta`,
+    });
+  }
+  const existingByStart = new Map(
+    sameGroup
+      ? state.weeks
+          .filter((w) => w.startDate > base && w.id !== state.activeSprint?.id)
+          .map((w) => [w.startDate, w] as const)
+      : [],
+  );
+  const futureStarts = new Set<string>(existingByStart.keys());
+  for (let i = 1; i <= 8; i++) futureStarts.add(addDays(base, i * 7));
+  for (const start of [...futureStarts].sort()) {
+    const existing = existingByStart.get(start);
+    const end = existing ? existing.endDate : addDays(start, 6);
+    const isPlannedSession =
+      existing &&
+      state.plannedSprint?.id === existing.id &&
+      !!(state.plannedSprint.planningStep || state.plannedSprint.scheduledAt);
+    const label = `${weekLabel({ startDate: start }, "short")} · ${shortDate(start)}–${shortDate(end)}${isPlannedSession ? " (planlanan)" : ""}`;
+    if (existing) {
+      out.push({ key: `s:${existing.id}`, sprintId: existing.id, weekStart: start, label });
+    } else {
+      out.push({ key: `w:${start}`, sprintId: null, weekStart: start, label });
+    }
+  }
+  return out;
+}
 
 const STATUS_DOT: Record<TaskStatus, string> = { todo: "bg-muted-foreground/50", in_progress: "bg-blue-500", done: "bg-emerald-500" };
 const PRIORITY_COLOR = ["", "text-muted-foreground", "text-amber-500", "text-red-500"];
@@ -144,7 +196,7 @@ export function Choice<T>({
       <PopoverTrigger asChild>
         <ValueButton look={look} className={className}>{display}</ValueButton>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-56 p-1">
+      <PopoverContent align="start" className="max-h-72 w-56 overflow-y-auto p-1">
         {options.map((o) => {
           const selected = JSON.stringify(o.value) === JSON.stringify(value);
           return (
@@ -500,14 +552,18 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
   const rule = t.recurringRuleId ? state.rules.find((r) => r.id === t.recurringRuleId) : null;
   const inActive = t.sprintId !== null && t.sprintId === state.activeSprint?.id;
   const block = blockId ? t.blocks.find((b) => b.id === blockId) : undefined;
-  const sprintName = (sid: number | null) =>
-    sid === null
-      ? "Backlog"
-      : sid === state.activeSprint?.id
-        ? weekLabel(state.activeSprint, "short")
-        : sid === state.plannedSprint?.id
-          ? `${weekLabel(state.plannedSprint, "short")} (planlanan)`
-          : "Geçmiş hafta";
+  const sprintName = (sid: number | null) => {
+    if (sid === null) return "Backlog";
+    if (sid === state.activeSprint?.id) return weekLabel(state.activeSprint, "short");
+    if (sid === state.plannedSprint?.id) {
+      const hasSession = !!(state.plannedSprint.planningStep || state.plannedSprint.scheduledAt);
+      return hasSession ? `${weekLabel(state.plannedSprint, "short")} (planlanan)` : weekLabel(state.plannedSprint, "short");
+    }
+    const w = state.weeks.find((x) => x.id === sid);
+    if (w) return weekLabel(w, "short");
+    return "Geçmiş hafta";
+  };
+  const weekChoices = buildWeekOptions(state, t.groupId == null || t.groupId === state.activeGroupId);
 
   const mark = (status: MarkStatus) => block && void api.patch(`/api/blocks/${block.id}`, { status });
   const addItem = async (e: { preventDefault(): void }) => {
@@ -681,15 +737,27 @@ export function TaskView({ id, blockId, onClose }: { id: number; blockId?: numbe
               <DropdownMenuSubTrigger>
                 <ArrowRightLeft /> Haftayı değiştir
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                {[null, state.activeSprint?.id, state.plannedSprint?.id]
-                  .filter((sid) => sid !== undefined)
-                  .map((sid) => (
-                    <DropdownMenuItem key={String(sid)} disabled={sid === t.sprintId} onSelect={() => update({ sprintId: sid as number | null })}>
-                      {sprintName(sid as number | null)}
-                      {sid === t.sprintId && <Check className="ml-auto" />}
+              <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+                {weekChoices.map((opt) => {
+                  const isCurrent =
+                    opt.key === "backlog"
+                      ? t.sprintId === null
+                      : opt.sprintId != null && opt.sprintId === t.sprintId;
+                  return (
+                    <DropdownMenuItem
+                      key={opt.key}
+                      disabled={isCurrent}
+                      onSelect={() => {
+                        if (opt.key === "backlog") update({ sprintId: null });
+                        else if (opt.sprintId != null) update({ sprintId: opt.sprintId });
+                        else if (opt.weekStart != null) update({ weekStart: opt.weekStart });
+                      }}
+                    >
+                      {opt.label}
+                      {isCurrent && <Check className="ml-auto" />}
                     </DropdownMenuItem>
-                  ))}
+                  );
+                })}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           )}

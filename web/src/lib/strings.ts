@@ -13,7 +13,7 @@ export const STEP_LABEL: Record<PlanningStep, string> = {
   retro: "Retro",
   grooming: "Grooming",
   estimation: "Estimation",
-  start: "Başlat",
+  start: "Kaydet",
 };
 
 export const RETRO_LABEL: Record<RetroKind, string> = {

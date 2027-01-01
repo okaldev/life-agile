@@ -1,7 +1,7 @@
 // Planning wizard: Retro -> Grooming -> Estimation -> Start. Shared live by both users.
 // See openwiki/sprint-flow.md.
 import type { PlanningStep } from "@shared/types.ts";
-import { CalendarClock, Check, Pencil, Rocket, X } from "lucide-react";
+import { CalendarClock, Check, Pencil, X } from "lucide-react";
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
@@ -54,7 +54,7 @@ function Stepper({ current, hasRetro }: { current: PlanningStep; hasRetro: boole
   );
 }
 
-/** A plan made early: it starts by itself at 00:00 of its first day. */
+/** A saved plan: starts automatically at Monday 00:00 while the current week keeps running. */
 function ScheduledPlan() {
   const { state } = useStore();
   const ask = useConfirm();
@@ -62,24 +62,11 @@ function ScheduledPlan() {
   const tasks = Object.values(state.tasks).filter((t) => t.sprintId === planned.id && !t.cancelledAt);
   const active = state.activeSprint;
 
-  const startNow = async () => {
-    const ok = await ask({
-      title: `${weekLabel(planned)} şimdi başlasın mı?`,
-      description: active
-        ? `${weekLabel(active)} şimdi kapanır. Sonradan eklenen bitmemiş görevler backloga döner.`
-        : "Yeni hafta hemen başlar.",
-      confirmText: "Şimdi başlat",
-      destructive: false,
-    });
-    if (!ok) return;
-    await api.post("/api/planning/finish");
-    window.location.href = "/board";
-  };
   const edit = () => void api.post("/api/planning/start");
   const cancel = async () => {
     const ok = await ask({
       title: "Plan iptal edilsin mi?",
-      description: "Görevler eski yerlerine döner. Retro notları kalır.",
+      description: "Sihirbazla taşınan görevler eski yerlerine döner. Dışarıdan eklenen görevler ve retro notları kalır.",
       confirmText: "Planı iptal et",
       cancelText: "Vazgeç",
     });
@@ -105,13 +92,10 @@ function ScheduledPlan() {
         {planned.goal && <p className="text-sm">🎯 {planned.goal}</p>}
         <p className="rounded-md bg-muted/60 p-3 text-sm">
           <b>{fmt(planned.startDate, "d MMMM EEEE")} 00:00</b>'da kendiliğinden başlar.
-          {active && ` O zamana kadar ${weekLabel(active)} sürer; devreden görevler board'da kalır.`}
+          {active && ` O zamana kadar ${weekLabel(active)} çalışmaya devam eder; devreden görevler board'da kalır.`}
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button onClick={startNow}>
-          <Rocket className="size-4" /> Şimdi başlat
-        </Button>
         <Button variant="outline" onClick={edit}>
           <Pencil className="size-4" /> Planı düzenle
         </Button>
@@ -140,9 +124,9 @@ export default function PlanningPage() {
     return (
       <EmptyState title="Açık planlama yok.">
         <p className="max-w-sm text-sm text-muted-foreground">
-          Hafta bitimine doğru planlamayı başlatın. Önce değerlendirme, sonra görev seçimi ve puanlama yapılır.
+          Gelecek haftayı istediğiniz zaman planlayabilirsiniz. Aktif hafta çalışmaya devam eder; planlanan hafta Pazartesi 00:00'da başlar.
         </p>
-        <Button onClick={start}>{state.activeSprint ? "Haftayı kapat ve planla" : "İlk haftayı planla"}</Button>
+        <Button onClick={start}>{state.activeSprint ? "Haftayı planla" : "İlk haftayı planla"}</Button>
       </EmptyState>
     );
   }
@@ -150,7 +134,7 @@ export default function PlanningPage() {
   const cancel = async () => {
     const ok = await ask({
       title: "Planlama iptal edilsin mi?",
-      description: "Görevler eski yerlerine döner. Retro notları kalır.",
+      description: "Sihirbazla taşınan görevler eski yerlerine döner. Dışarıdan eklenen görevler ve retro notları kalır.",
       confirmText: "İptal et",
       cancelText: "Devam et",
     });

@@ -44,7 +44,7 @@ export default function BacklogPage() {
   const [mode, setMode] = useSortMode();
   const [category, setCategory] = useState("all");
   const tasks = useTasks((t) => t.sprintId === null && !t.cancelledAt && (category === "all" || String(t.categoryId) === category), [category]);
-  const target = state.plannedSprint ?? state.activeSprint;
+  const target = state.activeSprint;
 
   const toSprint = (t: Task) =>
     target && (
@@ -52,7 +52,7 @@ export default function BacklogPage() {
         variant="ghost"
         size="icon"
         className="size-8 shrink-0"
-        title={state.plannedSprint ? "Planlanan sprinte ekle" : "Aktif sprinte ekle"}
+        title="Aktif haftaya taşı"
         onClick={() => void patchTask(t.id, { sprintId: target.id })}
       >
         <ArrowRight className="size-4" />

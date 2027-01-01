@@ -1,4 +1,4 @@
-import { CalendarClock, Rocket } from "lucide-react";
+import { CalendarClock } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
@@ -18,12 +18,10 @@ export function StartStep() {
   const holidays = useHolidays(planned.startDate, planned.endDate);
   const missing = tasks.filter((t) => t.sp == null).length;
 
-  // The sprint week has not begun yet: it can also start by itself at 00:00 of its first day.
-  const canSchedule = planned.startDate > state.today;
-  const run = async (path: string) => {
+  const savePlan = async () => {
     setBusy(true);
     try {
-      await api.post(path);
+      await api.post("/api/planning/finish");
       window.location.href = "/board";
     } finally {
       setBusy(false);
@@ -56,78 +54,15 @@ export function StartStep() {
             );
           })}
         </div>
-        {missing > 0 && <p className="text-sm text-amber-600">{missing} görevin puanı yok. Yine de başlatabilirsiniz.</p>}
+        {missing > 0 && <p className="text-sm text-amber-600">{missing} görevin puanı yok. Yine de kaydedebilirsiniz.</p>}
+        <p className="rounded-md bg-muted/60 p-3 text-sm">
+          Plan <b>{fmt(planned.startDate, "d MMMM EEEE")} 00:00</b>'da kendiliğinden başlar.
+          {state.activeSprint &&
+            ` ${weekLabel(state.activeSprint)} o zamana kadar çalışmaya devam eder; devreden görevler board'da kalır, o arada bitenler ${weekLabel(state.activeSprint, "short")} haftasına sayılır.`}
+        </p>
       </div>
-      {canSchedule ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <StartOption
-            icon={<CalendarClock className="size-4" />}
-            title="Zamanında başlat"
-            when={`${fmt(planned.startDate, "d MMMM EEEE")} 00:00`}
-            hint={
-              state.activeSprint
-                ? `${weekLabel(state.activeSprint)} o zamana kadar sürer. Devreden görevler board'da kalır; o arada bitenler ${weekLabel(state.activeSprint, "short")} haftasına sayılır.`
-                : "Hafta o gün kendiliğinden başlar."
-            }
-            primary
-            disabled={busy}
-            onClick={() => void run("/api/planning/schedule")}
-          />
-          <StartOption
-            icon={<Rocket className="size-4" />}
-            title="Şimdi başlat"
-            when="Hemen"
-            hint={
-              state.activeSprint
-                ? `${weekLabel(state.activeSprint)} şimdi kapanır. Sonradan eklenen bitmemiş görevler backloga döner.`
-                : "Yeni hafta hemen başlar."
-            }
-            disabled={busy}
-            onClick={() => void run("/api/planning/finish")}
-          />
-        </div>
-      ) : (
-        <>
-          {state.activeSprint && (
-            <p className="text-xs text-muted-foreground">
-              {weekLabel(state.activeSprint)} kapanır. Sonradan eklenen bitmemiş görevler backloga döner.
-            </p>
-          )}
-          <Button size="lg" className="w-full" onClick={() => void run("/api/planning/finish")} disabled={busy}>
-            <Rocket className="size-4" /> Haftayı başlat
-          </Button>
-        </>
-      )}
-    </div>
-  );
-}
-
-function StartOption({
-  icon,
-  title,
-  when,
-  hint,
-  primary,
-  disabled,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  when: string;
-  hint: string;
-  primary?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border p-4">
-      <div className="space-y-1">
-        <p className="text-sm font-semibold">{title}</p>
-        <p className="text-sm">{when}</p>
-        <p className="text-xs text-muted-foreground">{hint}</p>
-      </div>
-      <Button className="mt-auto w-full" variant={primary ? "default" : "outline"} onClick={onClick} disabled={disabled}>
-        {icon} {title}
+      <Button size="lg" className="w-full" onClick={() => void savePlan()} disabled={busy}>
+        <CalendarClock className="size-4" /> Planı kaydet
       </Button>
     </div>
   );

@@ -23,14 +23,13 @@ function useDescribe() {
     return state.users.find((u) => u.id === list[0])?.name ?? "—";
   };
   const category = (id: unknown) => state.categories.find((c) => c.id === id)?.name ?? "Yok";
-  const sprint = (id: unknown) =>
-    id == null
-      ? "Backlog"
-      : id === state.activeSprint?.id
-        ? weekLabel(state.activeSprint, "short")
-        : id === state.plannedSprint?.id
-          ? weekLabel(state.plannedSprint, "short")
-          : "başka bir hafta";
+  const sprint = (id: unknown) => {
+    if (id == null) return "Backlog";
+    if (id === state.activeSprint?.id) return weekLabel(state.activeSprint, "short");
+    if (id === state.plannedSprint?.id) return weekLabel(state.plannedSprint, "short");
+    const w = state.weeks.find((x) => x.id === id);
+    return w ? weekLabel(w, "short") : "başka bir hafta";
+  };
   const epic = (id: unknown) => (id == null ? "yok" : (state.epics.find((e) => e.id === id)?.title ?? "silinmiş epik"));
   const sp = (v: unknown) => (v == null ? "eforsuz" : `${fmtSp(v as number)} Efor`);
   const arrow = (a: string, b: string) => (

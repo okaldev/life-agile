@@ -24,15 +24,20 @@ import { GridLegend, HabitCard } from "../HabitCards";
 
 import { AXIS, Panel, SOURCE_COLOR, Tile, TOOLTIP } from "./parts";
 import { SprintReport, useSprintReport } from "./SprintReport";
+import { RetroColumns } from "../planning/RetroStep";
 
-/** The active sprint's report (the same view as the retro step), full width. */
+/** The active sprint's report and live retro (same columns as planning RetroStep), full width. */
 function CurrentSprint({ sprint, person }: { sprint: SprintStats["sprint"]; person: number | null }) {
   const report = useSprintReport(sprint.id, person);
   if (!report) return null;
   return (
-    <section className="space-y-3 rounded-lg border p-4 lg:col-span-2">
+    <section className="space-y-4 rounded-lg border p-4 lg:col-span-2">
       <h3 className="text-sm font-medium">Bu hafta · {weekLabel(sprint)}</h3>
       <SprintReport report={report} hideOpen />
+      <div className="space-y-2 border-t pt-4">
+        <h4 className="text-sm font-medium">Hafta değerlendirmesi (Retro)</h4>
+        <RetroColumns sprintId={sprint.id} person={person} />
+      </div>
     </section>
   );
 }
