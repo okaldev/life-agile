@@ -6,6 +6,7 @@ import { createSession, seedUsers } from "../src/auth/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db/db.ts";
 import { today } from "../src/domain/time.ts";
+import { ensureCurrentWeek } from "../src/domain/sprint.ts";
 import { tick } from "../src/jobs/scheduler.ts";
 import { addClient } from "../src/realtime/hub.ts";
 
@@ -632,15 +633,18 @@ test("focus.changed scopes to the focused user's workspaces and scheduled sprint
 
     // Scheduled sprint in S starts via scheduler tick: notifies S + S members' personal hubs, not B or T.
     const planned = (await call("POST", "/api/planning/start", {}, sAlice, sHdr)).data;
-    db.prepare("UPDATE sprints SET start_date = '2026-06-01', end_date = '2026-06-07', planning_step = NULL, scheduled_at = ? WHERE id = ?").run(
-      "2026-05-31T20:00:00.000Z",
-      planned.id,
-    );
+    db.prepare("UPDATE sprints SET planning_step = NULL, scheduled_at = ? WHERE id = ?").run(new Date().toISOString(), planned.id);
+    // Every workspace now starts its own week automatically. Give the other workspaces
+    // that target week in advance so the tick only starts the planned week in S.
+    const groups = db.prepare("SELECT id FROM groups WHERE id != ? ORDER BY id").all(groupS) as { id: number }[];
+    for (const g of groups) ensureCurrentWeek(db, g.id, planned.startDate);
     clearAll();
-    await tick(db, ":memory:", { date: "2026-06-01", time: "00:05", weekday: 0 });
+    await tick(db, ":memory:", { date: planned.startDate, time: "00:05", weekday: 0 });
+    assert.equal((db.prepare("SELECT status FROM sprints WHERE id = ?").get(planned.id) as { status: string }).status, "active");
     for (const cl of [bobInS, bobInPersonal, aliceInPersonal]) {
-      assert.ok(cl.events.some((e) => e.type === "sprint.changed"));
+      assert.ok(cl.events.some((e) => e.type === "sprint.changed" && e.data.activeSprint?.id === planned.id));
       assert.ok(cl.events.some((e) => e.type === "planning.changed"));
+      assert.ok(cl.events.some((e) => e.type === "activity" && e.data.entity === "sprint" && e.data.entityId === planned.id));
     }
     assert.equal(carolInB.events.length, 0);
     assert.equal(daveInT.events.length, 0);

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DB } from "../db/db.ts";
 import { focusTick, liveOf } from "../db/focus.ts";
-import { getPrefs, getSprintByStatus, listUsers } from "../db/repo.ts";
+import { getPrefs, getSprint, getSprintByStatus, listUsers, mapActivity } from "../db/repo.ts";
 import { ensureAllWeeks, finishPlanning } from "../domain/sprint.ts";
 import {
   eveningText,
@@ -112,9 +112,10 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
     if (!res.started) continue;
     const { groupId, sprint, rolledOver } = res;
     console.log(`[jobs] workspace ${groupId}: week ${sprint.number} (${sprint.startDate}..${sprint.endDate}) started`);
-    db.prepare(
+    const inserted = db.prepare(
       "INSERT INTO activity (user_id, action, entity, entity_id, summary, group_id) VALUES (NULL, 'planning', 'sprint', ?, ?, ?)",
     ).run(sprint.id, `Hafta ${sprint.number} başladı`, groupId);
+    const targets = groupAndPersonalHubs(db, groupId) ?? [groupId];
     broadcast(
       "sprint.changed",
       {
@@ -123,9 +124,11 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
       },
       null,
       null,
-      groupId,
+      targets,
     );
-    broadcast("planning.changed", { refresh: true }, null, null, groupId);
+    broadcast("planning.changed", { refresh: true }, null, null, targets);
+    const activity = db.prepare("SELECT * FROM activity WHERE id = ?").get(inserted.lastInsertRowid) as Parameters<typeof mapActivity>[0];
+    broadcast("activity", mapActivity(activity), null, null, targets);
     if (rolledOver || now.weekday === 0) {
       for (const u of listUsers(db, groupId)) {
         await notify(db, `sprint-start:${sprint.id}:${u.id}`, u.id, {
@@ -149,16 +152,49 @@ export async function tick(db: DB, dbPath: string, now: LocalNow = localNow()): 
   if (legacyDue) {
     const started = finishPlanning(db);
     console.log(`[jobs] sprint ${started.number} started on schedule`);
-    db.prepare("INSERT INTO activity (user_id, action, entity, entity_id, summary) VALUES (NULL, 'planning', 'sprint', ?, ?)").run(
-      started.id,
-      `Sprint ${started.number} zamanında başladı`,
-    );
     const startedGroupId =
       (db.prepare("SELECT group_id FROM sprints WHERE id = ?").get(started.id) as { group_id: number | null } | undefined)?.group_id ?? null;
-    const sprintTargets = groupAndPersonalHubs(db, startedGroupId) ?? undefined;
-    broadcast("sprint.changed", { activeSprint: getSprintByStatus(db, "active", startedGroupId ?? undefined), plannedSprint: null }, null, null, sprintTargets);
-    broadcast("planning.changed", { refresh: true }, null, null, sprintTargets);
-    for (const u of users)
+    const inserted = db
+      .prepare("INSERT INTO activity (user_id, action, entity, entity_id, summary, group_id) VALUES (NULL, 'planning', 'sprint', ?, ?, ?)")
+      .run(started.id, `Sprint ${started.number} zamanında başladı`, startedGroupId);
+
+    // Never broadcast legacy sprints globally. Without a workspace, notify only explicit sprint
+    // members through their personal hubs; everyone else sees the change on their next load.
+    let sprintTargets: number[];
+    let recipients: ReturnType<typeof listUsers>;
+    if (startedGroupId != null) {
+      sprintTargets = groupAndPersonalHubs(db, startedGroupId) ?? [startedGroupId];
+      recipients = listUsers(db, startedGroupId);
+    } else {
+      const memberIds = new Set(started.members.map((m) => m.userId));
+      recipients = users.filter((u) => memberIds.has(u.id));
+      sprintTargets = (
+        db
+          .prepare(
+            `SELECT DISTINCT pg.id FROM sprint_members sm
+             JOIN group_members pm ON pm.user_id = sm.user_id
+             JOIN groups pg ON pg.id = pm.group_id AND pg.is_personal = 1
+             WHERE sm.sprint_id = ? ORDER BY pg.id`,
+          )
+          .all(started.id) as { id: number }[]
+      ).map((r) => r.id);
+    }
+    if (sprintTargets.length > 0) {
+      broadcast(
+        "sprint.changed",
+        {
+          activeSprint: startedGroupId != null ? getSprintByStatus(db, "active", startedGroupId) : getSprint(db, started.id),
+          plannedSprint: null,
+        },
+        null,
+        null,
+        sprintTargets,
+      );
+      broadcast("planning.changed", { refresh: true }, null, null, sprintTargets);
+      const activity = db.prepare("SELECT * FROM activity WHERE id = ?").get(inserted.lastInsertRowid) as Parameters<typeof mapActivity>[0];
+      broadcast("activity", mapActivity(activity), null, null, sprintTargets);
+    }
+    for (const u of recipients)
       await notify(db, `sprint-start:${started.id}:${u.id}`, u.id, {
         title: `Sprint ${started.number} başladı`,
         body: started.goal || "Yeni hafta, yeni sprint.",

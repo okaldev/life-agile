@@ -694,3 +694,79 @@ test("routes ensure active week automatically: bootstrap, /sprints, /metrics, an
   assert.equal(planned.data.planningStep, "retro");
   assert.ok(planned.data.startDate > boot.data.activeSprint.endDate);
 });
+
+test("week-start events reach the workspace and members' personal hubs only", async () => {
+  const { db, alice, bob, carol, wsA, wsB, createGroup } = setupWorkspaces();
+  const hubA = createGroup("Alice hub", "private", [alice]);
+  const hubC = createGroup("Carol hub", "private", [carol]);
+  db.prepare("INSERT INTO group_members (group_id, user_id, role) VALUES (?, ?, 'member')").run(wsB, bob);
+  for (const g of [wsA, wsB, hubA, hubC]) ensureCurrentWeek(db, g, "2026-11-10");
+
+  const received: Record<string, any[]> = { wsA: [], hubA: [], hubC: [] };
+  const unsubs = [
+    addClient({ userId: bob, groupId: wsA, send: (_e, d) => received.wsA.push(JSON.parse(d)) }),
+    addClient({ userId: alice, groupId: hubA, send: (_e, d) => received.hubA.push(JSON.parse(d)) }),
+    addClient({ userId: carol, groupId: hubC, send: (_e, d) => received.hubC.push(JSON.parse(d)) }),
+  ];
+  try {
+    await tick(db, ":memory:", { date: "2026-11-16", time: "00:00", weekday: 0 });
+  } finally {
+    for (const u of unsubs) u();
+  }
+
+  const a = getSprintByStatus(db, "active", wsA)!.id;
+  const b = getSprintByStatus(db, "active", wsB)!.id;
+  for (const key of ["wsA", "hubA"]) {
+    assert.ok(received[key].some((e) => e.type === "sprint.changed" && e.data.activeSprint?.id === a), key);
+    assert.ok(received[key].some((e) => e.type === "activity" && e.data.entity === "sprint" && e.data.entityId === a), key);
+  }
+  const count = (key: string, type: string) => received[key].filter((e) => e.type === type).length;
+  assert.equal(count("wsA", "planning.changed"), 1);
+  assert.equal(count("wsA", "sprint.changed"), 1);
+  assert.equal(count("hubA", "planning.changed"), 2); // own hub + wsA
+  assert.equal(count("hubC", "planning.changed"), 2); // own hub + wsB
+  assert.ok(!received.hubC.some((e) => e.type === "sprint.changed" && e.data.activeSprint?.id === a));
+  assert.ok(!received.hubC.some((e) => e.type === "activity" && e.data.entityId === a));
+  assert.ok(received.hubC.some((e) => e.type === "activity" && e.data.entityId === b));
+});
+
+test("legacy NULL-group sprint start notifies only its explicit members, never everyone", async () => {
+  for (const withMember of [true, false]) {
+    const { db, alice, carol, wsA, wsB, createGroup } = setupWorkspaces();
+    const hubA = createGroup("Alice hub", "private", [alice]);
+    for (const g of [wsA, wsB, hubA]) ensureCurrentWeek(db, g, "2026-11-10");
+    const legacy = Number(
+      db
+        .prepare(
+          `INSERT INTO sprints (number, start_date, end_date, status, goal, scheduled_at, group_id)
+           VALUES (1, '2026-11-10', '2026-11-16', 'planned', 'legacy goal', '2026-11-09T10:00:00Z', NULL)`,
+        )
+        .run().lastInsertRowid,
+    );
+    if (withMember) db.prepare("INSERT INTO sprint_members (sprint_id, user_id, target_sp) VALUES (?, ?, 0)").run(legacy, alice);
+
+    const ev: Record<string, any[]> = { wsA: [], wsB: [], hubA: [] };
+    const unsubs = [
+      addClient({ userId: alice, groupId: wsA, send: (_e, d) => ev.wsA.push(JSON.parse(d)) }),
+      addClient({ userId: carol, groupId: wsB, send: (_e, d) => ev.wsB.push(JSON.parse(d)) }),
+      addClient({ userId: alice, groupId: hubA, send: (_e, d) => ev.hubA.push(JSON.parse(d)) }),
+    ];
+    try {
+      await tick(db, ":memory:", { date: "2026-11-10", time: "12:00", weekday: 1 });
+    } finally {
+      for (const u of unsubs) u();
+    }
+    assert.equal(getSprint(db, legacy)!.status, "active");
+    const relevant = (list: any[]) => list.filter((e) => ["sprint.changed", "planning.changed", "activity"].includes(e.type));
+    assert.deepEqual(relevant(ev.wsA), []);
+    assert.deepEqual(relevant(ev.wsB), []);
+    assert.deepEqual(
+      relevant(ev.hubA).map((e) => e.type),
+      withMember ? ["sprint.changed", "planning.changed", "activity"] : [],
+    );
+    assert.deepEqual(
+      sentKeys(db).filter((k) => k.startsWith("sprint-start:")),
+      withMember ? [`sprint-start:${legacy}:${alice}`] : [],
+    );
+  }
+});
