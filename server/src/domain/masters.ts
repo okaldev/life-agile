@@ -1,5 +1,6 @@
-// Global master template catalog for habits and recurring rules.
-// Encourages users to link to shared standard names while allowing custom creations (which also join the catalog).
+// Master template catalog for habits, recurring rules, categories, and ordinary presets.
+// Predefined seed templates are globally shared with fixed names and base weights;
+// custom names, spellings, and usage counts stay scoped to the active workspace.
 import type { DB } from "../db/db.ts";
 
 export type MasterKind = "habit_good" | "habit_bad" | "recurring" | "category" | "ordinary";
@@ -10,6 +11,43 @@ export interface MasterTemplate {
   name: string;
   usageCount: number;
 }
+
+const SEED_MASTERS: Record<MasterKind, readonly { name: string; usageCount: number }[]> = {
+  habit_good: [
+    { name: "Kitap okuma", usageCount: 5 },
+    { name: "Yürüyüş", usageCount: 5 },
+    { name: "Koşu", usageCount: 5 },
+    { name: "Su içme", usageCount: 5 },
+    { name: "Meditasyon", usageCount: 4 },
+    { name: "Spor", usageCount: 5 },
+  ],
+  habit_bad: [
+    { name: "Sigara", usageCount: 5 },
+    { name: "Gece atıştırma", usageCount: 4 },
+    { name: "Fazla ekran", usageCount: 4 },
+    { name: "Geç uyuma", usageCount: 4 },
+  ],
+  recurring: [
+    { name: "Haftalık market", usageCount: 5 },
+    { name: "Ev temizliği", usageCount: 5 },
+    { name: "Fatura ödeme", usageCount: 4 },
+  ],
+  category: [
+    { name: "Ev", usageCount: 5 },
+    { name: "İş", usageCount: 5 },
+    { name: "Sağlık", usageCount: 5 },
+    { name: "Finans", usageCount: 5 },
+    { name: "Sosyal", usageCount: 5 },
+    { name: "Kişisel", usageCount: 5 },
+  ],
+  ordinary: [
+    { name: "Yemek yemek", usageCount: 5 },
+    { name: "Yemek hazırlamak", usageCount: 5 },
+    { name: "Duş / kişisel bakım", usageCount: 4 },
+    { name: "Yol / ulaşım", usageCount: 4 },
+    { name: "Dinlenme", usageCount: 4 },
+  ],
+};
 
 const TR_MAP: Record<string, string> = {
   ç: "c",
@@ -30,16 +68,114 @@ export function normalizeMasterName(raw: string): string {
     .replace(/\s+/g, " ");
 }
 
-/** Prefix-first Turkish-folded search ordered by usage_count DESC. */
-export function searchMasters(db: DB, kind: MasterKind, query: string, limit = 8): MasterTemplate[] {
+function workspaceMasterRows(db: DB, kind: MasterKind, groupId: number): { name: string }[] {
+  switch (kind) {
+    case "habit_good":
+      return db
+        .prepare(
+          `SELECT name FROM bad_habits
+           WHERE kind = 'good' AND (group_id = ? OR group_id IS NULL)
+           ORDER BY archived_at IS NOT NULL, id DESC`,
+        )
+        .all(groupId) as { name: string }[];
+    case "habit_bad":
+      return db
+        .prepare(
+          `SELECT name FROM bad_habits
+           WHERE kind = 'bad' AND (group_id = ? OR group_id IS NULL)
+           ORDER BY archived_at IS NOT NULL, id DESC`,
+        )
+        .all(groupId) as { name: string }[];
+    case "recurring":
+      return db
+        .prepare(
+          `SELECT title AS name FROM recurring_rules
+           WHERE deleted_at IS NULL AND (group_id = ? OR group_id IS NULL)
+           ORDER BY active DESC, id DESC`,
+        )
+        .all(groupId) as { name: string }[];
+    case "category":
+      return db
+        .prepare(
+          `SELECT name FROM categories
+           WHERE group_id = ? OR group_id IS NULL
+           ORDER BY archived ASC, id DESC`,
+        )
+        .all(groupId) as { name: string }[];
+    case "ordinary":
+      return db
+        .prepare(
+          `SELECT name FROM ordinary_presets
+           WHERE archived = 0 AND (group_id = ? OR group_id IS NULL)
+           ORDER BY id DESC`,
+        )
+        .all(groupId) as { name: string }[];
+  }
+}
+
+/**
+ * Prefix-first Turkish-folded search over predefined seed templates plus custom items from `groupId`
+ * (and legacy NULL group_id). Never exposes other workspaces' custom names, spellings, or usage counts.
+ */
+export function searchMasters(db: DB, kind: MasterKind, query: string, limit = 8, groupId?: number | null): MasterTemplate[] {
   const norm = normalizeMasterName(query);
-  const rows = db
-    .prepare("SELECT id, kind, name, normalized_name, usage_count FROM master_templates WHERE kind = ? ORDER BY usage_count DESC, id ASC")
-    .all(kind) as { id: number; kind: MasterKind; name: string; normalized_name: string; usage_count: number }[];
-  if (!norm) return rows.slice(0, limit).map((r) => ({ id: r.id, kind: r.kind, name: r.name, usageCount: r.usage_count }));
-  const prefix = rows.filter((r) => r.normalized_name.startsWith(norm));
-  const contains = rows.filter((r) => !r.normalized_name.startsWith(norm) && r.normalized_name.includes(norm));
-  return [...prefix, ...contains].slice(0, limit).map((r) => ({ id: r.id, kind: r.kind, name: r.name, usageCount: r.usage_count }));
+  const seeds = SEED_MASTERS[kind];
+  const seedNorms = seeds.map((s) => normalizeMasterName(s.name));
+  const seedIds = new Map<string, number>();
+  if (seedNorms.length > 0) {
+    const ph = seedNorms.map(() => "?").join(",");
+    const rows = db
+      .prepare(`SELECT id, normalized_name FROM master_templates WHERE kind = ? AND normalized_name IN (${ph})`)
+      .all(kind, ...seedNorms) as { id: number; normalized_name: string }[];
+    for (const r of rows) seedIds.set(r.normalized_name, r.id);
+  }
+
+  let nextFallbackId = -1;
+  let nextCustomId = Math.max(0, ...seedIds.values()) + 1;
+  let order = 0;
+  const byNorm = new Map<string, MasterTemplate & { normalizedName: string; order: number }>();
+
+  for (let i = 0; i < seeds.length; i++) {
+    const s = seeds[i];
+    const sn = seedNorms[i];
+    byNorm.set(sn, {
+      id: seedIds.get(sn) ?? nextFallbackId--,
+      kind,
+      name: s.name,
+      normalizedName: sn,
+      usageCount: s.usageCount,
+      order: order++,
+    });
+  }
+
+  if (groupId != null) {
+    for (const r of workspaceMasterRows(db, kind, groupId)) {
+      const rn = normalizeMasterName(r.name);
+      if (!rn) continue;
+      const existing = byNorm.get(rn);
+      if (existing) {
+        existing.usageCount += 1;
+      } else {
+        byNorm.set(rn, {
+          id: nextCustomId++,
+          kind,
+          name: r.name.trim(),
+          normalizedName: rn,
+          usageCount: 1,
+          order: order++,
+        });
+      }
+    }
+  }
+
+  const all = [...byNorm.values()].sort((a, b) => b.usageCount - a.usageCount || a.order - b.order);
+  const matched = !norm
+    ? all
+    : [
+        ...all.filter((r) => r.normalizedName.startsWith(norm)),
+        ...all.filter((r) => !r.normalizedName.startsWith(norm) && r.normalizedName.includes(norm)),
+      ];
+  return matched.slice(0, limit).map(({ id, kind: k, name, usageCount }) => ({ id, kind: k, name, usageCount }));
 }
 
 /** Links to an existing master (incrementing usage_count) or creates a new one, returning master_id. */

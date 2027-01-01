@@ -119,18 +119,21 @@ test("multi-tenant workspaces: permanent Personal hub, max 5 workspaces, invite 
   assert.equal(left.data.activeGroupId, bobPersonal);
 });
 
-test("global master templates: Turkish-folded search and custom habit auto-registration", async () => {
+test("master templates: Turkish-folded seed search and workspace-scoped custom habits", async () => {
   const { call, s1, s2 } = setup();
   const seeded = await call("GET", "/api/masters?kind=habit_good&q=yuruyus", undefined, s1);
   assert.equal(seeded.status, 200);
   assert.equal(seeded.data[0].name, "Yürüyüş");
 
-  // Alice creates a custom habit; Bob sees it suggested in /api/masters.
+  // Alice creates a custom habit in her personal workspace; Alice sees it, unrelated Bob does not.
   const h = await call("POST", "/api/habits", { name: "Çizim yapma", kind: "good" }, s1);
   assert.equal(h.status, 201);
-  const found = await call("GET", "/api/masters?kind=habit_good&q=cizim", undefined, s2);
-  assert.equal(found.status, 200);
-  assert.equal(found.data[0].name, "Çizim yapma");
+  const foundOwn = await call("GET", "/api/masters?kind=habit_good&q=cizim", undefined, s1);
+  assert.equal(foundOwn.status, 200);
+  assert.equal(foundOwn.data[0].name, "Çizim yapma");
+  const foundOther = await call("GET", "/api/masters?kind=habit_good&q=cizim", undefined, s2);
+  assert.equal(foundOther.status, 200);
+  assert.deepEqual(foundOther.data, []);
 });
 
 test("group data isolation across bootstrap, calendar items, and metrics", async () => {

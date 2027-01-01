@@ -247,12 +247,12 @@ export function miscRoutes(db: DB, cfg: Config): Hono<AppEnv> {
   });
   app.get("/bootstrap", (c) => c.json(bootstrap(db, cfg, c)));
 
-  // Global master template suggestions (habits, recurring rules, categories, ordinary presets)
+  // Predefined seed templates plus active workspace items (habits, recurring rules, categories, ordinary presets)
   app.get("/masters", (c) => {
     const kind = c.req.query("kind") as MasterKind;
     if (!["habit_good", "habit_bad", "recurring", "category", "ordinary"].includes(kind)) throw new HttpError(400, "invalid kind");
     const q = c.req.query("q") ?? "";
-    return c.json(searchMasters(db, kind, q, 8));
+    return c.json(searchMasters(db, kind, q, 8, c.get("groupId")));
   });
 
   // Categories

@@ -42,6 +42,7 @@ Similar past tasks by shared word stems (Turkish folding, first 5 letters, IDF w
 - Even when a user belongs to several workspaces, suggestions in one workspace never pull tasks, categories, epics, or cached answers from another workspace.
 - Stale cross-workspace `category_id` or `epic_id` references on tasks are ignored in SQL so foreign categories or tasks are never suggested or sent to external AI providers.
 - Passing an inaccessible `taskId` to `POST /api/suggest` (or `suggest_task_metadata`) returns `404 not found` (`canAccessRecord`).
+- `GET /api/masters` returns only predefined seed templates (with fixed names and base counts) plus custom items from the active workspace (and legacy `group_id IS NULL`), using each workspace's own spelling and local count.
 
 ## Using few Gemini calls
 

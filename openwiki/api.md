@@ -97,6 +97,7 @@ Workspace authorization: explicit non-member `groupId` values (`X-Group-Id` head
 | POST | `/api/suggest` `{title, description, taskId?}` → `{categoryId, newCategory, sp, epicId?, source, basedOn: string[]}` scoped to active workspace (+ legacy `group_id IS NULL`); returns 404 for inaccessible `taskId` ([suggest.md](suggest.md)) |
 | GET | `/api/suggest/usage` → `{enabled, provider, day, text: {used, limit}, embed: {used, limit}}` (today's AI calls, Pacific day) |
 | POST | `/api/categories/suggest` → `[{name, reason, tasks: [{id, title, categoryId}]}]` scoped to active workspace (+ legacy `group_id IS NULL`); 409 without AI key, 403 without Premium |
+| GET | `/api/masters?kind=&q=` → predefined seed templates plus active workspace custom items (`habit_good`, `habit_bad`, `recurring`, `category`, `ordinary`) |
 | GET/POST | `/api/categories` |
 | PATCH | `/api/categories/:id` |
 | GET/POST | `/api/recurring` |
